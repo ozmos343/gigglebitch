@@ -136,7 +136,7 @@ def main():
     from gigglebitch import EFFECTS, BLENDS, DETECTORS
     from gigglebitch.filters.ascii import PALETTES
     reg = json.loads((HERE / "primitives.json").read_text())
-    check("registry: 21 effects", len(reg["effects"]) == 21, f"got {len(reg['effects'])}")
+    check("registry: 29 effects", len(reg["effects"]) == 29, f"got {len(reg['effects'])}")
     check("registry: effects match engine",
           {e["name"] for e in reg["effects"]} == set(EFFECTS),
           f"missing {set(EFFECTS) - {e['name'] for e in reg['effects']}}")
@@ -284,7 +284,7 @@ def _run():
               r.status_code == 200 and r.json().get("models") == ["stub-bad:free", "stub-good:free"],
               r.text[:200])
         r = c.get("/builder/primitives", headers=headers)
-        check("primitives endpoint", r.status_code == 200 and len(r.json().get("effects", [])) == 21)
+        check("primitives endpoint", r.status_code == 200 and len(r.json().get("effects", [])) == 29)
 
         r = c.post("/builder/sessions", data={"user_id": USER, "guild_id": GUILD}, headers=headers)
         check("create session", r.status_code in (200, 201), r.text[:200])

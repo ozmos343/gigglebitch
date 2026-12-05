@@ -132,7 +132,7 @@ def main():
     check("detectors list: all 4 names",
           all(d in a for d in reg["detectors"]), "")
     a = bot._resolve_dsl_query(reg, "effects")
-    check("effects list: all 21 names",
+    check("effects list: all 29 names",
           all(e["name"] in a for e in reg["effects"]), "")
     a = bot._resolve_dsl_query(reg, "scnaline")
     check("unknown typo suggests scanline",

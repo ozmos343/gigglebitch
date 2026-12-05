@@ -174,7 +174,11 @@ def _deploy_survival(tmp, data_dir):
     excludes = ["--exclude=.venv", "--exclude=__pycache__", "--exclude=.env",
                 "--exclude=data-local", "--exclude=data/library",
                 "--exclude=data/presets-user", "--exclude=data/presets/user",
-                "--exclude=data/presets/server", "--exclude=data/builder"]
+                "--exclude=data/presets/server", "--exclude=data/builder",
+                # rust build artifacts: the crate's target dir is ~500 MB
+                # and must never ship (Dec 5, 2026 — it filled /tmp and
+                # broke this test with rsync exit 11).
+                "--exclude=rust/gigglebitch-core/target"]
     subprocess.run(["rsync", "-a", *excludes, f"{HERE}/", f"{pristine}/"],
                    check=True, capture_output=True)
 
