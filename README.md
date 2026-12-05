@@ -22,6 +22,20 @@ path they raise a clean rust-only error. `/health` reports the
 live engine string and a `rust_core` dict (`available`, `enabled`).
 29 effects, 20 blends, 77 presets.
 
+standalone renderer (Dec 5, 2026): the same rust core served as
+its own process (`rust/gigglebitch-core/src/bin/gigglebitch-renderer.rs`,
+`systemd/gigglebitch-renderer.service`, 127.0.0.1:18081) so the
+python API's ~150 MB baseline no longer sits inside the render
+peak. opt-in via `GIGGLE_RENDERER_URL=http://127.0.0.1:18081`
+— when set, renders try the sidecar first and fall back to the
+in-process extension and then the python engine on fast failures
+(a sidecar timeout raises instead of falling back; the API's 60s
+clock is already spent). `/health` reports a `renderer` dict
+(`mode`: `python` / `rust-in-process` / `rust-sidecar`, plus the
+sidecar's configured/available state). the sidecar holds no
+secrets and reads no `.env`; it is capped at 512 MB by its
+systemd unit so a pathological render dies alone.
+
 ## what is here
 
 - `server.py` — fastapi api wrapping the vendored gigglebitch engine
