@@ -188,6 +188,32 @@ def main():
             out += f"--{boundary}--\r\n".encode()
             return bytes(out), f"multipart/form-data; boundary={boundary}"
 
+        def _parse_mixed(body, boundary):
+            """parse a multipart/x-mixed-replace body into a list
+            of (content_type, body_bytes), in order."""
+            delim = ("--" + boundary).encode()
+            parts = []
+            idx = 0
+            while True:
+                i = body.find(delim, idx)
+                if i == -1:
+                    break
+                after = i + len(delim)
+                if body[after:after + 2] == b"--":
+                    break
+                assert body[after:after + 2] == b"\r\n", body[after:after + 10]
+                h = body.find(b"\r\n\r\n", after)
+                assert h != -1, "part headers never end"
+                headers = body[after + 2:h].decode()
+                ctype = [l.split(":", 1)[1].strip() for l in headers.split("\r\n")
+                         if l.lower().startswith("content-type:")][0]
+                start = h + 4
+                j = body.find(b"\r\n" + delim, start)
+                assert j != -1, "part never ends"
+                parts.append((ctype, body[start:j]))
+                idx = j + 2
+            return parts
+
         def _post_render(body, ctype, url=SIDECAR_URL + "/render"):
             return httpx.post(url, content=body,
                               headers={"Content-Type": ctype},
@@ -229,6 +255,51 @@ def main():
               and r.headers.get("content-length") is not None
               and r.headers.get("transfer-encoding") is None,
               f"{r.status_code} {dict(r.headers)}")
+
+        # ---- /preview: one JPEG per layer + final raw RGB ----
+        body, ctype = _mp(good_parts)
+        r = httpx.post(SIDECAR_URL + "/preview", content=body,
+                       headers={"Content-Type": ctype},
+                       timeout=10, trust_env=False)
+        check("preview 200 + multipart/x-mixed-replace + chunked",
+              r.status_code == 200
+              and r.headers.get("content-type", "").startswith("multipart/x-mixed-replace")
+              and r.headers.get("transfer-encoding") == "chunked",
+              f"{r.status_code} {dict(r.headers)}")
+        preview_ok = False
+        preview_detail = f"{r.status_code}"
+        if r.status_code == 200:
+            boundary = r.headers["content-type"].split("boundary=")[1]
+            parts = _parse_mixed(r.content, boundary)
+            # one layer -> one JPEG (2x2 native, never upscaled)
+            # + final raw RGB == the buffered render pixels.
+            if len(parts) == 2:
+                (ct0, jpeg), (ct1, raw) = parts
+                im = Image.open(io.BytesIO(jpeg))
+                preview_ok = (ct0 == "image/jpeg" and im.size == (2, 2)
+                              and ct1 == "application/octet-stream"
+                              and raw == want_pixels)
+                preview_detail = (f"{len(parts)} parts, jpeg {im.size} "
+                                  f"{len(jpeg)}B, final {len(raw)}B")
+            else:
+                preview_detail = f"{len(parts)} parts, want 2"
+        check("preview 1 layer -> 1 jpeg + final raw RGB == buffered",
+              preview_ok, preview_detail)
+        r = _post_render(body, ctype, SIDECAR_URL + "/preview")
+        # same request, re-sent: the boundary is random per
+        # request, so the two responses differ — but the parts
+        # must parse the same way.
+        check("preview boundary is random per request",
+              r.status_code == 200
+              and r.headers.get("content-type", "").split("boundary=")[1]
+              != boundary,
+              f"{r.status_code} {r.headers.get('content-type')}")
+        body, ctype = _mp([good_parts[1]])  # meta only, no image
+        r = httpx.post(SIDECAR_URL + "/preview", content=body,
+                       headers={"Content-Type": ctype},
+                       timeout=10, trust_env=False)
+        check("preview missing image part -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
 
         old_json = json.dumps({
             "image_b64": base64.b64encode(img_bytes).decode("ascii"),
@@ -327,6 +398,20 @@ def main():
                            data={"dsl": CEL, "seed": "343"}, timeout=60, trust_env=False)
             check("api /render 200 with dead sidecar (fallback)", r.status_code == 200,
                   f"{r.status_code} {r.text[:200]}")
+            # /preview/stream with the sidecar down is a plain
+            # buffered PNG, not a multipart stream.
+            r = httpx.post(API_BASE + "/preview/stream", files={"image": ("tower.png", buf.getvalue(), "image/png")},
+                           data={"dsl": CEL, "seed": "343"}, timeout=60, trust_env=False)
+            check("api /preview/stream falls back to plain PNG (sidecar down)",
+                  r.status_code == 200
+                  and r.headers.get("content-type") == "image/png",
+                  f"{r.status_code} {r.headers.get('content-type')}")
+            if r.status_code == 200 and r.headers.get("content-type") == "image/png":
+                got = Image.open(io.BytesIO(r.content)).convert("RGB")
+                os.environ["GIGGLE_RUST_CORE"] = "1"
+                want = _render(CEL, img)
+                check("fallback preview png == in-process rust render",
+                      _sha(got) == _sha(want))
         finally:
             api.terminate()
             api.wait(timeout=10)
@@ -355,6 +440,36 @@ def main():
                     want = _render(CEL, img)
                     check("api sidecar render == in-process rust",
                           _sha(got) == _sha(want))
+                # /preview/stream: bureaucrat at 800px is 9 fx
+                # layers -> 9 JPEG frames + final PNG, the PNG
+                # byte-identical to the buffered /render.
+                img800 = _tower(800, 533)
+                buf800 = io.BytesIO()
+                img800.save(buf800, format="PNG")
+                bureau = _dsl_for(("bureaucrat 1200px",
+                                   "preset the_bureaucrat_of_broken_glass", 1200, 800))
+                r = httpx.post(API_BASE + "/render", files={"image": ("tower.png", buf800.getvalue(), "image/png")},
+                               data={"dsl": bureau, "seed": "343"}, timeout=60, trust_env=False)
+                ref_png = r.content if r.status_code == 200 else b""
+                r = httpx.post(API_BASE + "/preview/stream", files={"image": ("tower.png", buf800.getvalue(), "image/png")},
+                               data={"dsl": bureau, "seed": "343"}, timeout=60, trust_env=False)
+                stream_ok = False
+                stream_detail = f"{r.status_code} {r.headers.get('content-type')}"
+                if (r.status_code == 200
+                        and r.headers.get("content-type", "").startswith("multipart/x-mixed-replace")):
+                    boundary = r.headers["content-type"].split("boundary=")[1]
+                    parts = _parse_mixed(r.content, boundary)
+                    jpegs = [p for p in parts if p[0] == "image/jpeg"]
+                    pngs = [p for p in parts if p[0] == "image/png"]
+                    sizes = {Image.open(io.BytesIO(b)).size for _, b in jpegs}
+                    stream_ok = (len(jpegs) == 9 and len(pngs) == 1
+                                 and sizes == {(400, 266)}
+                                 and pngs[0][1] == ref_png)
+                    stream_detail = (f"{len(parts)} parts, {len(jpegs)} jpeg "
+                                     f"{sorted(sizes)}, final png "
+                                     f"{'== /render' if pngs and pngs[0][1] == ref_png else '!= /render'}")
+                check("api /preview/stream 9 jpeg frames + final png == /render",
+                      stream_ok, stream_detail)
             finally:
                 api.terminate()
                 api.wait(timeout=10)
