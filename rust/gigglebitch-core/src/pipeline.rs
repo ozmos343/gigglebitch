@@ -54,12 +54,34 @@ fn needs_history(steps: &[Step]) -> bool {
 /// render one image through the flat step list. pure rust — the
 /// pyo3 wrapper in lib.rs is a thin shell over this, so `cargo
 /// test` exercises the real pipeline without python.
+///
+/// `preview` is an optional observation-only hook: after each fx
+/// op and after each block-exit op it receives the emission index
+/// (0-based, one per emitted frame) and the current accumulator
+/// frame — the post-blend state, what the canvas would show if
+/// the render stopped there. it borrows the frame read-only, so
+/// it cannot change the final pixels; the sidecar's streaming
+/// preview hangs its downscale + JPEG encode off this hook. enter
+/// ops do not emit: the canvas is unchanged by entering a block.
 pub fn render_pixels(
     image_u8: &[u8],
     width: usize,
     height: usize,
     steps: &[Step],
     seed: i64,
+) -> Result<RenderResult, String> {
+    render_pixels_with_preview(image_u8, width, height, steps, seed, None)
+}
+
+/// the same render, with the per-layer preview hook attached.
+/// `render_pixels` is this with `preview = None`.
+pub fn render_pixels_with_preview(
+    image_u8: &[u8],
+    width: usize,
+    height: usize,
+    steps: &[Step],
+    seed: i64,
+    mut preview: Option<&mut dyn FnMut(usize, &Frame)>,
 ) -> Result<RenderResult, String> {
     let mut cur = Frame::from_u8(width, height, image_u8)?;
     let mut alt = Frame::new(width, height);
@@ -73,6 +95,8 @@ pub fn render_pixels(
     let mut snapshots: Vec<Frame> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
     let font_set = fonts();
+    // emission index: one per frame the hook sees, in order.
+    let mut emitted: usize = 0;
 
     for step in steps {
         match step {
@@ -96,6 +120,11 @@ pub fn render_pixels(
                 if let Some(h) = hist.as_mut() {
                     std::mem::swap(&mut alt, h);
                     hist_valid = true;
+                }
+                // post-blend state, after the block resolved.
+                if let Some(p) = preview.as_mut() {
+                    p(emitted, &cur);
+                    emitted += 1;
                 }
             }
             Step::Fx {
@@ -139,6 +168,11 @@ pub fn render_pixels(
                     std::mem::swap(&mut alt, h);
                     hist_valid = true;
                 }
+                // post-blend state, after this layer landed.
+                if let Some(p) = preview.as_mut() {
+                    p(emitted, &cur);
+                    emitted += 1;
+                }
             }
         }
     }
@@ -158,4 +192,68 @@ pub fn render_pixels(
         pixels: cur.to_u8_trunc(),
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::params::{Params, Step};
+    use std::collections::HashMap;
+
+    fn steps_fx(n: usize) -> Vec<Step> {
+        (0..n)
+            .map(|i| Step::Fx {
+                effect: "invert".to_string(),
+                params: Params { map: HashMap::new() },
+                blend: "normal".to_string(),
+                opacity: 1.0,
+                index: i,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preview_hook_emits_once_per_fx_and_exit_and_moves_no_pixel() {
+        // 4x3 image, two fx layers wrapped in a block: enter, fx,
+        // fx, exit -> 3 emissions (fx, fx, exit), none for enter.
+        let w = 4usize;
+        let h = 3usize;
+        let img: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
+        let mut steps = vec![Step::Enter];
+        steps.extend(steps_fx(2));
+        steps.push(Step::Exit {
+            blend: "normal".to_string(),
+            opacity: 1.0,
+        });
+        let plain = render_pixels(&img, w, h, &steps, 343).unwrap();
+        let mut seen: Vec<(usize, Vec<u8>)> = Vec::new();
+        let mut hook = |i: usize, f: &Frame| seen.push((i, f.to_u8_trunc()));
+        let hooked = render_pixels_with_preview(&img, w, h, &steps, 343, Some(&mut hook))
+            .unwrap();
+        assert_eq!(hooked.pixels, plain.pixels, "hook moved a pixel");
+        assert_eq!(hooked.warnings, plain.warnings);
+        assert_eq!(
+            seen.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
+            vec![0, 1, 2],
+            "one frame per fx op plus one per block exit, in order"
+        );
+        // the last emitted frame IS the final render.
+        assert_eq!(seen.last().unwrap().1, plain.pixels);
+        // and the first emission is the post-first-layer state:
+        // invert once from the source.
+        let once: Vec<u8> = img.iter().map(|b| 255 - b).collect();
+        assert_eq!(seen[0].1, once);
+    }
+
+    #[test]
+    fn preview_hook_none_is_plain_render() {
+        let w = 2usize;
+        let h = 2usize;
+        let img = vec![10u8, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120];
+        let steps = steps_fx(1);
+        let a = render_pixels(&img, w, h, &steps, 343).unwrap();
+        let b =
+            render_pixels_with_preview(&img, w, h, &steps, 343, None).unwrap();
+        assert_eq!(a.pixels, b.pixels);
+    }
 }
