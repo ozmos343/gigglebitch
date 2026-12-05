@@ -1,0 +1,6 @@
+layer bit_plane plane 4..6 fade screen 0.6
+layer moire freq 0.45..0.7 amp 0.25..0.4 fade overlay 0.55
+layer hist_kidnap target ramp fade normal
+layer channel_smear window 30..70 mode mean fade screen 0.65
+layer voronoi_shatter cells 6..12 max_shift 0.02..0.05 fade difference 0.35
+layer ascii palette braille_fog detector saturation cell 10 fade normal

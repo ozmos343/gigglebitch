@@ -1,0 +1,2 @@
+layer voronoi_shatter cells 8..16 max_shift 0.03..0.08 fade normal
+layer ghost_ascii palette liturgical detector lightness cell 12 dim 0.4 fade multiply 0.9

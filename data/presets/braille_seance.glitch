@@ -1,0 +1,2 @@
+layer bit_plane plane 4..6 fade normal
+layer ghost_ascii palette braille_fog detector edges cell 8..12 dim 0.3 fade screen 0.8

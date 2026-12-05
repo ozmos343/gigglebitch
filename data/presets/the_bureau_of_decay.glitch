@@ -1,0 +1,5 @@
+layer automata iterations 6..12 thresh 0.4..0.55 mode erode fade difference 0.45
+layer hist_kidnap target bimodal fade normal
+layer dither levels 2..4 per_channel true fade multiply 0.75
+layer row_echo echoes 8..16 fade screen 0.5
+layer ascii palette debt detector lightness cell 12 stochastic true fade normal

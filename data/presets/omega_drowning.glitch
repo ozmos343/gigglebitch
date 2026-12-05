@@ -1,0 +1,3 @@
+layer hist_kidnap target ramp fade normal
+layer ascii palette wet_socks_2 detector darkness cell 10..14 fade normal
+layer jpeg_corrupt hits 4..9 fade overlay 0.6

@@ -1,0 +1,2 @@
+layer automata iterations 6..12 thresh 0.4..0.55 mode erode fade difference 0.55
+layer ascii palette debt detector darkness cell 10 stochastic true fade screen 0.7

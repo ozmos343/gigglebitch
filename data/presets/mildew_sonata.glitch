@@ -1,0 +1,3 @@
+layer automata iterations 5..10 thresh 0.45 mode grow fade overlay 0.5
+layer ascii palette low_tide detector saturation cell 12 fade normal
+layer jpeg_corrupt hits 3..7 fade overlay 0.4

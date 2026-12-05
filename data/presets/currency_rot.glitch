@@ -1,0 +1,2 @@
+layer automata iterations 4..9 thresh 0.5..0.7 mode erode fade difference 0.5
+layer ghost_ascii palette debt detector lightness cell 12 dim 0.45 fade normal

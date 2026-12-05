@@ -1,0 +1,7 @@
+layer automata iterations 5..10 thresh 0.4..0.55 mode grow fade overlay 0.5
+layer row_echo echoes 6..12 max_gap 30..70 fade screen 0.6
+layer moire amp 0.1..0.25 fade add 0.3
+layer sine_warp amp 0.015..0.035 fade normal
+layer ascii palette low_tide detector darkness cell 12 fade multiply 0.8
+layer channel_smear window 20..50 mode max fade overlay 0.6
+layer jpeg_corrupt hits 3..8 fade overlay 0.4

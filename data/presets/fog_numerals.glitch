@@ -1,0 +1,2 @@
+layer moire amp 0.2..0.35 freq 0.35..0.55 fade overlay 0.55
+layer ascii palette braille_fog detector lightness cell 10..14 fade screen 0.8

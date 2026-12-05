@@ -1,0 +1,8 @@
+layer hist_kidnap target ramp fade normal
+layer automata iterations 6..10 thresh 0.4..0.55 mode grow fade screen 0.6
+layer channel_smear window 45..85 mode max fade overlay 0.65
+layer row_echo echoes 8..16 max_gap 40..90 fade difference 0.5
+layer sine_warp amp 0.02..0.04 fade normal
+layer ascii palette wet_socks_2 detector darkness cell 11 fade multiply 0.85
+layer moire amp 0.1..0.25 fade add 0.35
+layer bit_plane plane 4..6 fade screen 0.4

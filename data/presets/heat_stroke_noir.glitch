@@ -1,0 +1,3 @@
+layer sine_warp amp 0.02..0.05 wavelength 30..80 fade normal
+layer hist_kidnap target bimodal fade normal
+layer scanline bands 10..20 fade hard_light 0.4

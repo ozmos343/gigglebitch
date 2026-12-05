@@ -1,0 +1,3 @@
+layer automata iterations 10..16 thresh 0.35..0.5 mode grow fade add 0.45
+layer dither levels 3 fade multiply 0.7
+layer ascii palette sparse detector darkness cell 12 fade normal

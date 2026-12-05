@@ -1,0 +1,2 @@
+layer row_echo echoes 12..24 max_gap 20..50 fade hard_light 0.55
+layer ascii palette aphasia detector edges cell 10 stochastic true fade screen 0.75

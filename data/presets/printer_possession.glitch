@@ -1,0 +1,3 @@
+layer dither levels 2..4 per_channel true fade normal
+layer moire freq 0.4..0.7 amp 0.3..0.5 fade add 0.5
+layer channel_shift amount 0.005..0.02 fade screen 0.8

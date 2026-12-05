@@ -1,0 +1,2 @@
+layer pixel_sort axis col thresh 70..150 fade normal
+layer ascii palette low_tide detector lightness cell 11..15 fade overlay 0.8

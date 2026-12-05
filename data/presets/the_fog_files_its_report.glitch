@@ -1,0 +1,8 @@
+layer moire freq 0.3..0.5 amp 0.2..0.35 fade overlay 0.55
+layer bit_plane plane 3..5 fade screen 0.5
+layer automata iterations 4..8 thresh 0.45..0.6 mode grow fade add 0.4
+layer sine_warp amp 0.015..0.03 fade normal
+layer ascii palette braille_fog detector lightness cell 10..14 fade multiply 0.8
+layer channel_shift amount 0.008..0.02 fade screen 0.75
+layer hist_kidnap target flat fade overlay 0.5
+layer jpeg_corrupt hits 2..6 fade overlay 0.35

@@ -1,0 +1,801 @@
+{
+ "blends": [
+  {
+   "description": "the new layer replaces the old image outright (at the given opacity).",
+   "name": "normal"
+  },
+  {
+   "description": "darkens: multiplies the old and new images together. good for deepening shadows and staining colour.",
+   "name": "multiply"
+  },
+  {
+   "description": "lightens: the inverse of multiply. good for glows, ghosts, and lifting the image.",
+   "name": "screen"
+  },
+  {
+   "description": "darkens darks and lightens lights, keeps midtones. good for texture and contrast.",
+   "name": "overlay"
+  },
+  {
+   "description": "absolute difference between old and new. inverts and solarises where the layer changed things.",
+   "name": "difference"
+  },
+  {
+   "description": "adds the new layer to the old. brightens, can blow out to white.",
+   "name": "add"
+  },
+  {
+   "description": "like overlay but driven by the new layer instead of the old. strong, punchy, high contrast.",
+   "name": "hard_light"
+  },
+  {
+   "description": "darkens: keeps the darker of the old and new pixel. good for dropping a layer into shadows without touching the lights.",
+   "name": "darken"
+  },
+  {
+   "description": "lightens: keeps the lighter of the old and new pixel. good for letting bright marks through and ignoring dark ones.",
+   "name": "lighten"
+  },
+  {
+   "description": "lightens hard: divides the old image by the inverse of the new. blows out fast — best at heavy transparency.",
+   "name": "color_dodge"
+  },
+  {
+   "description": "darkens hard: the inverse of color dodge. crushes toward black — best at heavy transparency.",
+   "name": "color_burn"
+  },
+  {
+   "description": "darkens by adding the two images and subtracting white. flatter and darker than multiply.",
+   "name": "linear_burn"
+  },
+  {
+   "description": "a gentle overlay: darkens darks and lightens lights softly, keeps midtones. good for subtle texture and tone.",
+   "name": "soft_light"
+  },
+  {
+   "description": "a hard overlay: color burn below midtone, color dodge above. strong contrast, posterises fast.",
+   "name": "vivid_light"
+  },
+  {
+   "description": "adds twice the new layer minus white. brightens and darkens harder than overlay, flatter than vivid light.",
+   "name": "linear_light"
+  },
+  {
+   "description": "replaces the old pixel with the new one only where the new one is extreme — below midtone it keeps the darker, above it the lighter. good for swapping detail in and out.",
+   "name": "pin_light"
+  },
+  {
+   "description": "vivid light thresholded to pure black or white. the harshest blend — posterised, no in-between.",
+   "name": "hard_mix"
+  },
+  {
+   "description": "like difference but softer: midtones go grey instead of black. good for washy inversions.",
+   "name": "exclusion"
+  },
+  {
+   "description": "subtracts the new layer from the old. darkens toward black, clips.",
+   "name": "subtract"
+  },
+  {
+   "description": "divides the old image by the new. brightens hard; dividing by zero gives white, never an error.",
+   "name": "divide"
+  }
+ ],
+ "detectors": [
+  "lightness",
+  "darkness",
+  "edges",
+  "saturation"
+ ],
+ "dsl_syntax": "one line = one layer. a layer line reads: layer <effect> <param> <value> ... [as <name>] [blend <blend> [<opacity>]]. a name-first line reads: layer <name> as <effect> <param> <value> ... . use <name> re-uses a named layer, use preset <name> inlines another preset. blank lines and lines starting with # are ignored. a..b is a range that rolls deterministically from the seed. values carry their meaning: 35% is a percent (/100), 1/2 is a fraction, 10px is pixels on pixel parameters (cell, wavelength, window, shift, max_gap). the blend is how a layer fades into the one below it: blend screen 80% is a screen blend at 80% — the blend picks HOW the layer and what's underneath combine, the opacity picks HOW MUCH of the layer shows, its transparency relative to the original image. fade is accepted as a synonym for blend and means exactly the same thing. omitting the blend means normal at 1.0. max 20 layers — a use counts as the layers it expands to. every line must use an effect name and parameter names from this registry, and a blend name from this registry — nothing else exists. a % after a number means percent, on float parameters marked as accepting it: 60% is 0.6, checked against the parameter's range. % is not accepted on int, enum, bool, pixel, frequency or angle parameters, or with a space (50 % is an error).",
+ "effects": [
+  {
+   "description": "the classic VHS / RGB-split look: each colour channel is rolled sideways and slightly up/down by a random amount, so red, green and blue fringes separate at edges. small amounts read as a misaligned print, large amounts as a broken signal.",
+   "name": "channel_shift",
+   "params": [
+    {
+     "default": 0.02,
+     "description": "how far the channels shift, as a fraction of image width. 0.01 is subtle, 0.05 is heavy.",
+     "name": "amount",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "picks random horizontal bands and rolls each one sideways, like a CRT losing horizontal sync for a moment. reads as glitchy TV static lines.",
+   "name": "scanline",
+   "params": [
+    {
+     "default": 12,
+     "description": "how many bands get shifted. more bands = more torn-up image.",
+     "name": "bands",
+     "range": "1 to 100",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "re-encodes the image as JPEG, then flips random bytes in the compressed data and decodes it again. produces blocky smears, colour bleeds and corrupted squares — the genuine look of a damaged file.",
+   "name": "jpeg_corrupt",
+   "params": [
+    {
+     "default": 12,
+     "description": "how many byte corruptions. low = a few artefacts, high = the image falls apart.",
+     "name": "hits",
+     "range": "1 to 100",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "redraws the whole image as text glyphs on a black background, one glyph per cell, chosen by how bright (or dark, or edgy, or saturated) that part of the image is. the image becomes readable text-art; with color=true the glyphs keep the local colour.",
+   "name": "ascii",
+   "params": [
+    {
+     "default": "dense",
+     "description": "the characters used, darkest to brightest. dense is a full greyscale ramp, brutal is almost all black or white, matrix is 0s and 1s, wet_socks is mostly blank with ~ marks. a palette is a character string; how it is read depends on palette_mode — as a hand-ordered ramp, or as a set.",
+     "name": "palette",
+     "type": "enum",
+     "values": [
+      "dense",
+      "sparse",
+      "brutal",
+      "matrix",
+      "baroque",
+      "wet_socks",
+      "wet_socks_2",
+      "liturgical",
+      "meat_printer",
+      "aphasia",
+      "low_tide",
+      "braille_fog",
+      "debt",
+      "static_litany",
+      "moth_ball",
+      "phoneme_soup"
+     ]
+    },
+    {
+     "name": "palette_mode",
+     "type": "enum",
+     "default": "ramp",
+     "values": [
+      "ramp",
+      "density",
+      "second",
+      "bag"
+     ],
+     "description": "how the palette string is read: ramp uses the written order, density sorts the set by measured ink, second lets a second detector pick within a band of 3, bag turns brightness into odds. ramp: characters in written order, darkest to brightest (today's behaviour). density: the engine measures each glyph's ink and sorts the set by it, so an alphabet orders itself — 'i' dark, 'm' bright. second: brightness picks a band of 3 characters, a second detector picks within it. bag: brightness sets the odds and any character can appear. a mode <mode> after the palette name on the line overrides the palette's saved default mode; with neither, the mode is ramp."
+    },
+    {
+     "name": "second_detector",
+     "type": "enum",
+     "default": "saturation",
+     "values": [
+      "saturation",
+      "edges"
+     ],
+     "description": "only used when the palette mode is second: which field picks the character inside the brightness band. saturation picks by how colourful the cell is, edges by how much detail it has."
+    },
+    {
+     "default": "lightness",
+     "description": "what the glyphs measure in each cell: lightness (brightness), darkness (inverted brightness), edges (where detail is), saturation (where colour is strong).",
+     "name": "detector",
+     "type": "enum",
+     "values": [
+      "lightness",
+      "darkness",
+      "edges",
+      "saturation"
+     ]
+    },
+    {
+     "default": 10,
+     "description": "glyph cell size in pixels. small cells = finer, more readable image; large cells = chunkier, more abstract.",
+     "name": "cell",
+     "range": "4 to 20",
+     "type": "int"
+    },
+    {
+     "default": true,
+     "description": "true keeps the local colour in the glyphs, false draws them all in light grey.",
+     "name": "color",
+     "type": "bool"
+    },
+    {
+     "default": false,
+     "description": "true adds a random wobble to which glyph is picked, so the text looks noisier and less uniform. this picks glyphs; jitter moves them.",
+     "name": "stochastic",
+     "type": "bool"
+    },
+    {
+     "name": "jitter",
+     "type": "float",
+     "default": 0.0,
+     "percent": true,
+     "range": "0.0 and up (no cap)",
+     "description": "how far each glyph wanders from its grid position, in cell units. 0 is the grid as it is now, 0.5 lets a glyph reach the edge of its cell, 1.0 lets it land in a neighbouring cell. past 0.5 glyphs overlap and collide. no upper limit — anything that does not break the render is allowed. this moves glyphs; stochastic changes which glyph is picked."
+    },
+    {
+     "name": "jitter_dist",
+     "type": "enum",
+     "default": "uniform",
+     "values": [
+      "uniform",
+      "normal",
+      "triangular"
+     ],
+     "description": "the shape of the jitter scatter: uniform is bounded and even, normal clusters near the grid position, triangular sits between the two. uniform: every offset up to the jitter distance is equally likely, bounded. normal: offsets cluster near the grid position with occasional wider wander, clipped to the jitter distance. triangular: bounded with a centre bias, between uniform and normal."
+    },
+    {
+     "name": "rotation",
+     "type": "float",
+     "default": 0.0,
+     "range": "0.0 and up, in degrees (no cap)",
+     "description": "how far each glyph tilts, in degrees: each glyph is rotated by a random angle between -rotation and +rotation, drawn from the same jitter stream (same seed gives the same tilt). each glyph is rotated by a random angle between -rotation and +rotation degrees, drawn from the same jitter stream (same seed gives the same tilt). 0 means no tilt. rotation is slower to render than jitter alone, because each glyph is drawn on its own tile."
+    },
+    {
+     "name": "font_size",
+     "type": "int",
+     "default": null,
+     "range": "4 to 64",
+     "description": "glyph font size in pixels. omitted means cell x 1.4."
+    }
+   ]
+  },
+  {
+   "description": "like ascii, but the glyphs are laid over a dimmed copy of the original image instead of a black background — the image haunts the text, and the text haunts the image. the VHS-ghost look.",
+   "name": "ghost_ascii",
+   "params": [
+    {
+     "default": "random",
+     "description": "same palettes as ascii; random picks a different one each render. a palette is a character string; how it is read depends on palette_mode — as a hand-ordered ramp, or as a set.",
+     "name": "palette",
+     "type": "enum",
+     "values": [
+      "dense",
+      "sparse",
+      "brutal",
+      "matrix",
+      "baroque",
+      "wet_socks",
+      "wet_socks_2",
+      "liturgical",
+      "meat_printer",
+      "aphasia",
+      "low_tide",
+      "braille_fog",
+      "debt",
+      "static_litany",
+      "moth_ball",
+      "phoneme_soup",
+      "random"
+     ]
+    },
+    {
+     "name": "palette_mode",
+     "type": "enum",
+     "default": "ramp",
+     "values": [
+      "ramp",
+      "density",
+      "second",
+      "bag"
+     ],
+     "description": "how the palette string is read: ramp uses the written order, density sorts the set by measured ink, second lets a second detector pick within a band of 3, bag turns brightness into odds. ramp: characters in written order, darkest to brightest (today's behaviour). density: the engine measures each glyph's ink and sorts the set by it, so an alphabet orders itself — 'i' dark, 'm' bright. second: brightness picks a band of 3 characters, a second detector picks within it. bag: brightness sets the odds and any character can appear. a mode <mode> after the palette name on the line overrides the palette's saved default mode; with neither, the mode is ramp."
+    },
+    {
+     "name": "second_detector",
+     "type": "enum",
+     "default": "saturation",
+     "values": [
+      "saturation",
+      "edges"
+     ],
+     "description": "only used when the palette mode is second: which field picks the character inside the brightness band. saturation picks by how colourful the cell is, edges by how much detail it has."
+    },
+    {
+     "default": "lightness",
+     "description": "what the glyphs measure, same as ascii.",
+     "name": "detector",
+     "type": "enum",
+     "values": [
+      "lightness",
+      "darkness",
+      "edges",
+      "saturation"
+     ]
+    },
+    {
+     "default": 10,
+     "description": "glyph cell size in pixels, same as ascii.",
+     "name": "cell",
+     "range": "4 to 20",
+     "type": "int"
+    },
+    {
+     "default": 0.35,
+     "description": "how dim the underlying image is. lower = the glyphs dominate, higher = the photo shows through more.",
+     "name": "dim",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": 1.0,
+     "description": "how solid the glyphs are.",
+     "name": "glyph_opacity",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": false,
+     "description": "true adds a random wobble to which glyph is picked, so the text looks noisier and less uniform. this picks glyphs; jitter moves them.",
+     "name": "stochastic",
+     "type": "bool"
+    },
+    {
+     "name": "jitter",
+     "type": "float",
+     "default": 0.0,
+     "percent": true,
+     "range": "0.0 and up (no cap)",
+     "description": "how far each glyph wanders from its grid position, in cell units. 0 is the grid as it is now, 0.5 lets a glyph reach the edge of its cell, 1.0 lets it land in a neighbouring cell. past 0.5 glyphs overlap and collide. no upper limit — anything that does not break the render is allowed. this moves glyphs; stochastic changes which glyph is picked."
+    },
+    {
+     "name": "jitter_dist",
+     "type": "enum",
+     "default": "uniform",
+     "values": [
+      "uniform",
+      "normal",
+      "triangular"
+     ],
+     "description": "the shape of the jitter scatter: uniform is bounded and even, normal clusters near the grid position, triangular sits between the two. uniform: every offset up to the jitter distance is equally likely, bounded. normal: offsets cluster near the grid position with occasional wider wander, clipped to the jitter distance. triangular: bounded with a centre bias, between uniform and normal."
+    },
+    {
+     "name": "rotation",
+     "type": "float",
+     "default": 0.0,
+     "range": "0.0 and up, in degrees (no cap)",
+     "description": "how far each glyph tilts, in degrees: each glyph is rotated by a random angle between -rotation and +rotation, drawn from the same jitter stream (same seed gives the same tilt). each glyph is rotated by a random angle between -rotation and +rotation degrees, drawn from the same jitter stream (same seed gives the same tilt). 0 means no tilt. rotation is slower to render than jitter alone, because each glyph is drawn on its own tile."
+    },
+    {
+     "name": "font_size",
+     "type": "int",
+     "default": null,
+     "range": "4 to 64",
+     "description": "glyph font size in pixels. omitted means cell x 1.4."
+    }
+   ]
+  },
+  {
+   "description": "sorts the bright pixels in each column (or row) by brightness, so colours smear into vertical (or horizontal) streaks wherever the image is bright. the classic pixel-sort glitch look.",
+   "name": "pixel_sort",
+   "params": [
+    {
+     "default": "col",
+     "description": "col sorts down each column (vertical streaks), row sorts across each row (horizontal streaks).",
+     "name": "axis",
+     "type": "enum",
+     "values": [
+      "col",
+      "row"
+     ]
+    },
+    {
+     "default": "random 80-180 if omitted",
+     "description": "brightness threshold: only pixels brighter than this get sorted. lower = more of the image streaks.",
+     "name": "thresh",
+     "range": "0 to 255",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "cuts random rectangular blocks out of the image and pastes copies of other blocks over them. chunks of the picture jump to the wrong place — mis-registered print / corrupted video frames.",
+   "name": "block_displace",
+   "params": [
+    {
+     "default": 8,
+     "description": "how many blocks get displaced. no upper limit — each block is one slice-copy, so cost grows slowly and linearly; the 60 s render timeout is the backstop.",
+     "name": "blocks",
+     "range": "1 and up (no cap)",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "smears one colour channel sideways (or down) so that colour trails behind shapes, like a long-exposure or a dragging signal. max mode leaves a hard trailing edge, mean mode is a soft blur.",
+   "name": "channel_smear",
+   "params": [
+    {
+     "default": 40,
+     "description": "how far the smear trails, in pixels.",
+     "name": "window",
+     "range": "1 to 200",
+     "type": "int"
+    },
+    {
+     "default": "max",
+     "description": "max keeps the brightest trailing value (hard smear), mean averages (soft blur).",
+     "name": "mode",
+     "type": "enum",
+     "values": [
+      "max",
+      "mean"
+     ]
+    },
+    {
+     "default": "row",
+     "description": "row smears sideways, col smears downwards.",
+     "name": "axis",
+     "type": "enum",
+     "values": [
+      "row",
+      "col"
+     ]
+    },
+    {
+     "default": "random 0-2 if omitted",
+     "description": "which colour channel smears: 0 red, 1 green, 2 blue.",
+     "name": "channel",
+     "range": "0 to 2",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "posterises the image to a few colour levels with a Bayer ordered-dither pattern, so gradients turn into visible dot grids. retro print / early-computer look.",
+   "name": "dither",
+   "params": [
+    {
+     "default": 4,
+     "description": "how many colour levels per channel. fewer = harsher, more posterised.",
+     "name": "levels",
+     "range": "2 to 16",
+     "type": "int"
+    },
+    {
+     "default": true,
+     "description": "true dithers each channel with a different pattern offset, false uses one pattern for all.",
+     "name": "per_channel",
+     "type": "bool"
+    }
+   ]
+  },
+  {
+   "description": "repeats the image over itself, each generation shifted a few pixels and fading, like pointing a camera at its own screen. trails and echoes that decay into the distance.",
+   "name": "feedback",
+   "params": [
+    {
+     "default": 3,
+     "description": "how many echo generations.",
+     "name": "gens",
+     "range": "1 to 12",
+     "type": "int"
+    },
+    {
+     "default": 0.6,
+     "description": "how fast each echo fades. lower = echoes die quickly, higher = long trails.",
+     "name": "decay",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": 4,
+     "description": "how many pixels each generation shifts.",
+     "name": "shift",
+     "range": "0 to 32",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "wobbles each row of the image sideways following a sine wave, like a signal bending or a flag waving. gentle at low amp, seasick at high amp.",
+   "name": "sine_warp",
+   "params": [
+    {
+     "default": 0.02,
+     "description": "how far rows wobble, as a fraction of image width.",
+     "name": "amp",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": "random if omitted",
+     "description": "wavelength of the wave in pixels. shorter = tighter ripples.",
+     "name": "wavelength",
+     "range": "5 to 2000",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "lays a fine sine-wave interference pattern over the image, so flat areas shimmer with moire fringes. subtle at low amp, headache-inducing at high amp.",
+   "name": "moire",
+   "params": [
+    {
+     "default": 0.25,
+     "description": "strength of the pattern.",
+     "name": "amp",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": "random 0.35-0.75 if omitted",
+     "description": "frequency of the pattern: higher = finer fringes.",
+     "name": "freq",
+     "range": "0 to 1.0",
+     "type": "float"
+    },
+    {
+     "default": "random if omitted",
+     "description": "angle of the pattern in radians.",
+     "name": "angle",
+     "range": "0 to 6.28",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "splits the image into Voronoi cells and shifts each cell a random amount, so the picture cracks into shards that no longer line up — shattered glass / broken mirror.",
+   "name": "voronoi_shatter",
+   "params": [
+    {
+     "default": 12,
+     "description": "how many shards.",
+     "name": "cells",
+     "range": "4 to 20",
+     "type": "int"
+    },
+    {
+     "default": 0.06,
+     "description": "how far each shard can move, as a fraction of image size.",
+     "name": "max_shift",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "runs Conway-style cellular automata on the bright/dark mask of the image and erases (or grows) where the cells live. organic rot, mould and erosion eating the picture.",
+   "name": "automata",
+   "params": [
+    {
+     "default": 6,
+     "description": "how many generations the automata runs. more = more eaten away.",
+     "name": "iterations",
+     "range": "1 to 30",
+     "type": "int"
+    },
+    {
+     "default": 0.5,
+     "description": "brightness threshold for the starting mask, 0-1.",
+     "name": "thresh",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": 0.05,
+     "description": "how much random noise is seeded into the mask. default 0.05 (the old code multiplied density by 0.1, so the old default 0.5 behaved like 0.05).",
+     "name": "density",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": "erode",
+     "description": "erode darkens where cells live, grow brightens where cells live.",
+     "name": "mode",
+     "type": "enum",
+     "values": [
+      "erode",
+      "grow"
+     ]
+    }
+   ]
+  },
+  {
+   "description": "quantises the hue into buckets and shifts each bucket's hue by a random amount, so colours drift into the wrong hues in patches — misprinted colour separations.",
+   "name": "chroma_drift",
+   "params": [
+    {
+     "default": 6,
+     "description": "how many hue buckets.",
+     "name": "buckets",
+     "range": "1 to 16",
+     "type": "int"
+    },
+    {
+     "default": 0.5,
+     "description": "how far each bucket's hue can drift, 0-1 of the colour wheel.",
+     "name": "drift",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "keeps only one bit-plane of the image — a single binary slice of the colour data — so the image becomes a stark black-and-white pattern of that bit. harsh, posterised, x-ray-like.",
+   "name": "bit_plane",
+   "params": [
+    {
+     "default": "random 1-6 if omitted",
+     "description": "which bit plane. low planes are noisy and detailed, high planes are chunky shapes.",
+     "name": "plane",
+     "range": "0 to 7",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "re-maps the image's brightness distribution onto a new shape, so the tonal balance is stolen and replaced. ramp inverts or stretches tones, flat equalises them, bimodal splits the image into dark and light halves.",
+   "name": "hist_kidnap",
+   "params": [
+    {
+     "default": "ramp",
+     "description": "the shape the brightness distribution is forced into.",
+     "name": "target",
+     "type": "enum",
+     "values": [
+      "ramp",
+      "flat",
+      "bimodal"
+     ]
+    }
+   ]
+  },
+  {
+   "description": "copies random rows of the image down to the rows below them, so horizontal bands repeat and stutter downwards like a stuck tape.",
+   "name": "row_echo",
+   "params": [
+    {
+     "default": 6,
+     "description": "how many rows get echoed.",
+     "name": "echoes",
+     "range": "1 to 30",
+     "type": "int"
+    },
+    {
+     "default": 60,
+     "description": "how far down an echo can repeat, in pixels.",
+     "name": "max_gap",
+     "range": "1 to 200",
+     "type": "int"
+    }
+   ]
+  },
+  {
+   "description": "parametric blur: one effect, the mode picks the type. gaussian is the everyday soft focus, box is the cheap flat one, motion smears along an angle, radial zooms out from the centre. radius is pixels, no cap — nothing breaks up to 500 (measured Dec 5, 2026: gaussian/box/radial flat vs radius, motion ~2 s at radius 200 full res, ~5.5 s at 500; previews at 800px stay under a second). motion is the slow/heavy one at large radius and full res.",
+   "name": "blur",
+   "params": [
+    {
+     "default": "gaussian",
+     "description": "which blur: gaussian softens evenly, box averages flatly, motion smears along angle, radial zooms out from the image centre.",
+     "name": "mode",
+     "type": "enum",
+     "values": [
+      "gaussian",
+      "box",
+      "motion",
+      "radial"
+     ]
+    },
+    {
+     "default": 8,
+     "description": "how far the blur reaches, in pixels. 0 is no blur at all. gaussian and box cost the same at any radius; motion time grows with radius; radial cost is flat.",
+     "name": "radius",
+     "range": "0 and up (no cap)",
+     "type": "float"
+    },
+    {
+     "default": 0,
+     "description": "motion only: the smear direction in degrees, 0 is horizontal, 90 is vertical. ignored by the other modes.",
+     "name": "angle",
+     "range": "0 to 360",
+     "type": "float"
+    }
+   ]
+  },
+  {
+   "description": "edge detection: a grayscale edge map as a layer, so it blends like anything else — the first half of cel shading (edges + invert + gaussian blur, layered with a blend). modes are the classic single-convolution detectors; canny is a later multi-stage step and is not here. magnitudes are normalised per mode, so threshold means the same thing in every mode.",
+   "name": "edges",
+   "params": [
+    {
+     "default": "sobel",
+     "description": "which detector: sobel is the standard 3x3 gradient, scharr its sharper rotationally-tuned cousin, prewitt the uniform-weight sobel, roberts the 2x2 diagonal (thin, noisy, vintage), laplacian the second derivative (thin lines, no direction).",
+     "name": "mode",
+     "type": "enum",
+     "values": [
+      "sobel",
+      "scharr",
+      "prewitt",
+      "roberts",
+      "laplacian"
+     ]
+    },
+    {
+     "default": 0.1,
+     "description": "how strong an edge must be to show, 0-1. pixels below it are cut to black. 0 shows everything, higher keeps only the strongest outlines.",
+     "name": "threshold",
+     "percent": true,
+     "range": "0 to 1",
+     "type": "float"
+    },
+    {
+     "default": false,
+     "description": "true flips the map: black edges on white instead of white edges on black.",
+     "name": "invert",
+     "type": "bool"
+    }
+   ]
+  },
+  {
+   "description": "colour inversion: 255 minus the value on every channel. no parameters — a partial inversion is the blend opacity.",
+   "name": "invert",
+   "params": []
+  }
+ ],
+ "generated_from": "gigglebitch engine signatures + filter implementations (hand-written descriptions, cross-checked by test_builder.py)",
+ "palettes": [
+  "dense",
+  "sparse",
+  "brutal",
+  "matrix",
+  "baroque",
+  "wet_socks",
+  "wet_socks_2",
+  "liturgical",
+  "meat_printer",
+  "aphasia",
+  "low_tide",
+  "braille_fog",
+  "debt",
+  "static_litany",
+  "moth_ball",
+  "phoneme_soup"
+ ],
+ "version": 2,
+ "keywords": [
+  {
+   "name": "layer",
+   "description": "starts a layer line: layer <effect> <param> <value> ... . every layer line begins with this word. a name-first line reads layer <name> as <effect> ... .",
+   "usage": "layer scanline bands 12 fade screen 80%"
+  },
+  {
+   "name": "use",
+   "description": "re-uses a layer or a preset at the point it appears. use <name> copies a layer named earlier in the same preset with as <name> — a flat copy, not a live link. use preset <name> inlines another preset's layers, resolved user > server > global.",
+   "usage": "use grain\nuse preset vhs_ghost"
+  },
+  {
+   "name": "as",
+   "description": "names a layer so a later use line can copy it: as <name>, at the end of a layer line, or layer <name> as <effect> ... at the start. names are lowercase letters, digits, _ and -, max 64 characters. a name must be defined before it is used.",
+   "usage": "layer ascii palette dense cell 10 as grain"
+  },
+  {
+   "name": "blend",
+   "description": "the blend: blend <blend> [<opacity>] at the end of a layer line. the blend picks HOW the layer and what's underneath combine, the opacity picks HOW MUCH of the layer shows — its transparency relative to the original image. blend screen 80% is a screen blend at 80%. fade is accepted as a synonym for blend. the opacity may be a percent, a fraction, or a plain number. omitting the blend means normal at 1.0. the blend modes are Photoshop's blend mode suite.",
+   "usage": "layer channel_shift amount 3% blend screen 80%"
+  },
+  {
+   "name": "fade",
+   "description": "the fade is the blend: fade <blend> [<opacity>] at the end of a layer line. fade screen 80% is a screen fade at 80%. blend is the preferred word — fade means exactly the same thing. the opacity may be a percent, a fraction, or a plain number. omitting the blend means normal at 1.0.",
+   "usage": "layer channel_shift amount 3% fade screen 80%"
+  },
+  {
+   "name": "mode",
+   "description": "how a palette is read, written right after the palette name: palette <name> mode <mode>. ramp reads the characters in written order, darkest to brightest. density sorts the set by measured ink, so an alphabet orders itself. second lets a second detector pick within a band of 3 characters. bag turns brightness into odds. a mode on the line overrides the palette's saved default mode; with neither, the mode is ramp.",
+   "usage": "layer ascii palette alphabet mode density cell 10"
+  }
+ ]
+}

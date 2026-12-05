@@ -1,0 +1,2 @@
+layer hist_kidnap target flat fade normal
+layer ghost_ascii palette debt detector edges cell 9 dim 0.5 glyph_opacity 0.8 fade normal

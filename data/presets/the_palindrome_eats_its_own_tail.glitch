@@ -1,0 +1,7 @@
+layer pixel_sort axis col thresh 80..160 fade screen 0.7
+layer row_echo echoes 8..14 max_gap 40..80 fade difference 0.45
+layer channel_shift amount 0.015..0.04 fade screen 0.8
+layer hist_kidnap target bimodal fade normal
+layer sine_warp amp 0.01..0.025 wavelength 30..70 fade overlay 0.6
+layer ascii palette wet_socks_2 detector darkness cell 10 fade normal
+layer feedback gens 3..5 decay 0.55 shift 3..7 fade screen 0.75

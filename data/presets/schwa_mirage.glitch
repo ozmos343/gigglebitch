@@ -1,0 +1,2 @@
+layer chroma_drift buckets 6..10 drift 0.2..0.45 fade normal
+layer ghost_ascii palette phoneme_soup detector lightness cell 11 dim 0.4 fade normal

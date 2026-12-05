@@ -1,0 +1,6 @@
+layer hist_kidnap target flat fade normal
+layer bit_plane plane 5..7 fade add 0.25
+layer voronoi_shatter cells 8..14 max_shift 0.03..0.06 fade difference 0.4
+layer ghost_ascii palette debt detector edges cell 8 dim 0.45 fade normal
+layer dither levels 4..6 fade multiply 0.6
+layer channel_shift amount 0.01..0.03 fade screen 0.7

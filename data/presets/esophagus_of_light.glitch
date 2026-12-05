@@ -1,0 +1,3 @@
+layer pixel_sort axis col thresh 90..170 fade screen 0.7
+layer channel_smear window 50..90 mode max fade overlay 0.6
+layer ghost_ascii palette dense detector edges cell 9 dim 0.3 fade normal

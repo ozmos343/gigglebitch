@@ -1,0 +1,631 @@
+{
+ "fullres": {
+  "apostle_static": {
+   "bytes": 1457885,
+   "sha256": "62f4284bfcadc40830a56ab58e8a4063df3d8ba7b8039b9fa1fd3c07a896ab08"
+  },
+  "bad_reception_mass": {
+   "bytes": 2229109,
+   "sha256": "be5d2a5db740b0335dbbab55ec296f57e367c095eb90f560651ee2749ad49cd3"
+  },
+  "baroque_machine": {
+   "bytes": 97546,
+   "sha256": "3833918d1c17a982cafc47f815c4f199fbc37ed56ea7f809d1fc3df2654eee37"
+  },
+  "braille_seance": {
+   "bytes": 1008075,
+   "sha256": "0d27ba8d0e2e64ce5db2b8fae421c91cd158cd556453ec2e64e741b73d8c1972"
+  },
+  "cathedral_of_broken_transmissions": {
+   "bytes": 2892047,
+   "sha256": "674b5be2221f9eafe6bc58995002732263fa2730391d0d46730ed141424c072c"
+  },
+  "choir_malfunction": {
+   "bytes": 1733443,
+   "sha256": "54332eba800691abb7f4cdb8ed8ee36009e648760a7e0e2e4065300016d4dc06"
+  },
+  "concrete_psalm": {
+   "bytes": 1119989,
+   "sha256": "67e64ab74db64a3f7d6b84a2009faff8d5e37935ae88088c68e4ed3b10d5a33f"
+  },
+  "concrete_tide": {
+   "bytes": 1529952,
+   "sha256": "42350c5417f4f4648fdc2fa14af868233635bf0a509054b1eef7c22f9785f57b"
+  },
+  "currency_rot": {
+   "bytes": 1295114,
+   "sha256": "47271d2a85ad357051144b1e6f471851aa40e229f975f0660852184692b9e1f8"
+  },
+  "damp_palindrome": {
+   "bytes": 7225,
+   "sha256": "8b6d256291d830cdf2ebb83d980cec6caf3e0f119b1982c446677c820ce041eb"
+  },
+  "dim_palindrome": {
+   "bytes": 1946914,
+   "sha256": "a2b4018f1c3d2b3f7e651373334c4285132b0b62f178efc6d28d6fce46d6d983"
+  },
+  "dot_matrix_requiem": {
+   "bytes": 1272301,
+   "sha256": "7d4186ac7048a0b6e32eec9747afe7192b405552167dfdac030c9d935f1bfb22"
+  },
+  "eight_layers_of_accountable_damp": {
+   "bytes": 166992,
+   "sha256": "f86be03256caf0217727096c8f4132bc2cd438842bf1f31f08310603321fa875"
+  },
+  "esophagus_of_light": {
+   "bytes": 1680346,
+   "sha256": "b4bdba50d875d9ef9e33265dfecfa2049aca35f281d9a367659490729a5b2ff7"
+  },
+  "faint_watermark": {
+   "bytes": 2570768,
+   "sha256": "ba0ed3d4611b8fa8ad938805b93f2e45d85a8ed2549c059183fbfe47a5df4cb7"
+  },
+  "feedback_chapel": {
+   "bytes": 4338093,
+   "sha256": "204504f9c821172490944c8f4b2b1f67bda83af58a30ec15440061a89a92e459"
+  },
+  "five_fathoms_below_the_typeface": {
+   "bytes": 4800471,
+   "sha256": "8f2bfed81c469d0ef92139cb4fe455eb47ea8d8731d0bdf2dcdbecf5fac327d4"
+  },
+  "fog_numerals": {
+   "bytes": 3606163,
+   "sha256": "04079ba78e81129e9ab64177536105cb41e494f0f79f61603634eef0873e6f7b"
+  },
+  "fungal_ledger": {
+   "bytes": 2481150,
+   "sha256": "7a3bc08f914fcfe80f44fa4259f14d8219d94ef745457d4663d38f6f2ee5e53e"
+  },
+  "grave_transmission": {
+   "bytes": 1711113,
+   "sha256": "a4fe63f545d6ea1e46433e14c2c64078ec80cee15d300451d56d6fc223bd6def"
+  },
+  "halftone_autopsy": {
+   "bytes": 20279,
+   "sha256": "0b06a9e8dd7b89ba44604dfe6c0863f7be54b28f2e61cffeb0f841a8215f266e"
+  },
+  "heat_stroke_noir": {
+   "bytes": 2506069,
+   "sha256": "cc6e958012f2dc966cf64b8b1fc469b061ca17fa643cac84567a7779664c6eb1"
+  },
+  "hush_of_the_archives": {
+   "bytes": 2233142,
+   "sha256": "e687edb1eef852020d87a513486fd03e9455c5afa8cb294f021880cfbefde941"
+  },
+  "inventory_of_haunted_frequencies": {
+   "bytes": 2167158,
+   "sha256": "66022aa1cc3fbac6072a3f02e52193be51092451e1003739ad98bf60703af0d1"
+  },
+  "inverse_psalter": {
+   "bytes": 1991936,
+   "sha256": "221d211e263d3a706c7b02b007677198e2664bf096b73ffb38b977fd5c72fd6e"
+  },
+  "jpeg_last_rites": {
+   "bytes": 1012996,
+   "sha256": "1ad69cd4eaa545de0ab8bd4045033512d4dd038fa0b2558725914cd42696c54b"
+  },
+  "ledger_of_worms": {
+   "bytes": 2756080,
+   "sha256": "b768d72d8fd9637bc9ec44734558c15823d68b79064cff403f8f5634dd26dd74"
+  },
+  "low_tide_vigil": {
+   "bytes": 2257460,
+   "sha256": "08fc6f57388a7d75dd13850e3cd2343ebddbdf84051a9ad44abe3128bb9f39a9"
+  },
+  "matrix_funeral": {
+   "bytes": 92648,
+   "sha256": "790f2be89d87a1543a92b2b35d7d9d868f1c2bb931299b635eb63ceb92ffdbb9"
+  },
+  "meat_fax": {
+   "bytes": 7225,
+   "sha256": "8b6d256291d830cdf2ebb83d980cec6caf3e0f119b1982c446677c820ce041eb"
+  },
+  "mildew_sonata": {
+   "bytes": 7675,
+   "sha256": "c07d3a32b3d2b5b093ad6b0408ef13ac84bdf81597a6e09238db721eb6938c84"
+  },
+  "nine_forms_of_signal_rot": {
+   "bytes": 32424,
+   "sha256": "ce3fb6bf3de753e81a8f1b7464694f5a6ef1a3d4dd25a84e5f7063ac2931a9e9"
+  },
+  "omega_drowning": {
+   "bytes": 786943,
+   "sha256": "3eb5f5d8d5c3866d878fb0af2abd013402d4862e6e2b4cb7834d92a2e5077670"
+  },
+  "oracle_indigestion": {
+   "bytes": 154235,
+   "sha256": "f1833af343a2b157bd1b960d336efa7eedb49d63475f273b28e847d0ad88a9f0"
+  },
+  "pale_transmission": {
+   "bytes": 2695936,
+   "sha256": "5615001e670c711ed74c78128a0384c062d7e781e8bc190c938d1e704fbe6b22"
+  },
+  "petri_elegy": {
+   "bytes": 1986122,
+   "sha256": "ddfbaa7b556d719b930d97eab78d7a3b6d47af3a9b44996e13357ba3c3946bfa"
+  },
+  "pressure_gauge_heaven": {
+   "bytes": 3647196,
+   "sha256": "58270f53ca109d26289166b6d07e06fc30f0d22874e64a7c169d4d66925e604a"
+  },
+  "printer_possession": {
+   "bytes": 202212,
+   "sha256": "450675891e99e3505856d80e58aa6ac516fbfc1dea2f35cdd872d177595eba8f"
+  },
+  "procession_of_the_unprintable": {
+   "bytes": 175406,
+   "sha256": "459c6019b443d86e5b4e970ca76545f7d309a36116fca7b8bde43b43c87f2e23"
+  },
+  "projector_heat_death": {
+   "bytes": 3120106,
+   "sha256": "9cc14284971040d0c9b1eb613ab7b00f33aa6895bb5e57f728be1fa8e598b378"
+  },
+  "quiet_misprint": {
+   "bytes": 4109483,
+   "sha256": "f861317cb5d07d4a09124ffdc0c8b4e8340d7a285572e5df0b7dd13cf60bfadb"
+  },
+  "riso_misprint": {
+   "bytes": 2508429,
+   "sha256": "2cbaaa04baddc6c95fbad2ef012bcf04458f0cb872ff096d4f684616aebe3cae"
+  },
+  "roman_static": {
+   "bytes": 259144,
+   "sha256": "fd2e2e7b2f292b1894b6d704c772f148f54a263d471095762c669ae766cbf63e"
+  },
+  "schwa_mirage": {
+   "bytes": 2315396,
+   "sha256": "853df97b90cf10bc1647ab1809db8b7231a8a208a2ac4c1d21868c3c4acc39d0"
+  },
+  "seven_sorrows_of_the_color_wheel": {
+   "bytes": 3154660,
+   "sha256": "d57e7278bb3d91a3b7f9fcdaa3488c38e92e6ecf074d67d804d8b336922be964"
+  },
+  "seven_transmissions_from_the_omega_sea": {
+   "bytes": 2961247,
+   "sha256": "f39f07d9248c412876e919d97a593baffb07b068bd53c6cb8b9392e4ab2bc442"
+  },
+  "six_movements_for_dying_projector": {
+   "bytes": 3531926,
+   "sha256": "e9fcee99cb52da5782562ad892799841300ecffbc3cf846abc69e9706df6a902"
+  },
+  "six_psalms_for_broken_halftone": {
+   "bytes": 1579717,
+   "sha256": "3302ca9589ed018e8de459bf43bd0bc4025fe975b21ff941d009b1b1ac7385d2"
+  },
+  "slight_tide": {
+   "bytes": 2383926,
+   "sha256": "94540a43e1374209f579b04c85ebd020aeda7f0725deb5e56d1481177c4753db"
+  },
+  "slow_tv_riot": {
+   "bytes": 3129863,
+   "sha256": "3492cfe61c5e25b167277dd472ae3233be6c32b0773ad314cd777516cc26cecf"
+  },
+  "soft_static_litany": {
+   "bytes": 2642860,
+   "sha256": "2af9d4f5fb8a1483e595842754ed267b8993527ef0c21733ab784127a378fce4"
+  },
+  "spectral_receipt": {
+   "bytes": 1980839,
+   "sha256": "e3f13ff659e17c330d3ce269d786fdc3adee7c25d23c46fdb16575d9bc7ab6bd"
+  },
+  "spore_accounting": {
+   "bytes": 1382015,
+   "sha256": "d71987ea2f7daad49a04e06c584c29f312fba40c44826cc7495a5b63901776d2"
+  },
+  "stained_glass_funeral": {
+   "bytes": 1749770,
+   "sha256": "aae0a9180d485e54cb344ef154cb0453415e40d6c0f2d091375fc5372dbf6b19"
+  },
+  "stutter_evangelism": {
+   "bytes": 2090868,
+   "sha256": "a9968cba7a7e70f29d532b1f0fe3a20d4f30a9e7dc746b0b3172da9fe40e7cfb"
+  },
+  "the_automata_eat_the_city": {
+   "bytes": 41813,
+   "sha256": "f3c4dca1b3581219247bf098cefcf71355b1e95d8b0f9b5d160ae31309b21ab1"
+  },
+  "the_bureau_of_decay": {
+   "bytes": 266520,
+   "sha256": "0ea69845dfca149a7819b1f4a6109df21ddcacfcf8264f6d714fc50711b9bfd2"
+  },
+  "the_bureaucrat_of_broken_glass": {
+   "bytes": 376306,
+   "sha256": "23b05053aea87a716ea6c2628d3469680edba15f9a65e2caae8588f6a74d028c"
+  },
+  "the_cathedral_eats_its_own_echo": {
+   "bytes": 3782836,
+   "sha256": "cf84acb2baf9cb67b437bbec6fccaf6d41770eb32aecbf4be8fbc9572d3ebb60"
+  },
+  "the_choir_inverts_at_midnight": {
+   "bytes": 2964439,
+   "sha256": "6d34900158549e4bba660e07a3cdecc7137b39ba223d7b93f0f1e7c1eba44b2e"
+  },
+  "the_city_remembers_its_static": {
+   "bytes": 36979,
+   "sha256": "d6fdf12613ab827f2d2ce31a9b16b5812eb28878a8234253e51f6bab82a1663b"
+  },
+  "the_fog_files_its_report": {
+   "bytes": 6264089,
+   "sha256": "7a94787daeaa0aa5a24afffc71ddfa535567d0211819fef5a55b52b3324fa19f"
+  },
+  "the_inventory_of_unquiet_vowels": {
+   "bytes": 688540,
+   "sha256": "be568c375187f59f68923db3dbefc07c50d2307c6694de0cf4724893448bcc0f"
+  },
+  "the_ledger_grows_teeth": {
+   "bytes": 126678,
+   "sha256": "a59c882e8ba77df9c6f84e483cee2876a368921558c4cacf3d44c86f310c343f"
+  },
+  "the_mildew_writes_a_symphony": {
+   "bytes": 215341,
+   "sha256": "f838818e9029b2ca6677c4eb9fcc1aa43ce5dbdb5b0d452334cbf5caf76c03ed"
+  },
+  "the_palindrome_eats_its_own_tail": {
+   "bytes": 2715979,
+   "sha256": "e8c92f170e561f9393e778cfbf90edbd02827e12923dbcceb2e217c3be4d5120"
+  },
+  "the_projector_learns_to_grieve": {
+   "bytes": 1589393,
+   "sha256": "2ef9241baeedc8d63471a9a096f481fa49079cab21f94977197cf412110db4fd"
+  },
+  "the_receipt_becomes_the_ghost": {
+   "bytes": 3096452,
+   "sha256": "e6c5fb3b7d7847bc264b087c3686de4157e02db4bed5bb15a9464aa1fe99eb61"
+  },
+  "the_spores_hold_a_census": {
+   "bytes": 1568705,
+   "sha256": "fc01b876cb15cfbbc4d94466eb15bc1610821b182f02c8fd1e47911d98f25026"
+  },
+  "transmission_erosion": {
+   "bytes": 1557733,
+   "sha256": "e21753a5eb0e5b8f1759176256e9307b5664c8819816f1356b75de91c98a7c8b"
+  },
+  "transmission_from_the_mildew_garden": {
+   "bytes": 1805741,
+   "sha256": "4be4247c1d8d49d4a08240d32f7fb08a9d862be82f9abb0ff3b8e9e2f965e237"
+  },
+  "two_bit_apocalypse": {
+   "bytes": 14596,
+   "sha256": "b9aec5f40e0e63e07d9ac10a74ff6505805973c5331834e1987134c9126615cb"
+  },
+  "veil_of_minor_spores": {
+   "bytes": 3221381,
+   "sha256": "9144e55259d45fe3afe792936f5eba20a760a40076e4f4b9f976093de502398f"
+  },
+  "vhs_ghost": {
+   "bytes": 2842022,
+   "sha256": "2e413eb157c8d6e10643c25c310d9e34a7da1035d059cf9ad4354e1134ba682f"
+  },
+  "vowel_collapse": {
+   "bytes": 1465470,
+   "sha256": "cb6dab9f41d7f69fb448a8fa198ed93ea8f15c61dce58aff478d6e85c9d9c998"
+  },
+  "wet_socks": {
+   "bytes": 165288,
+   "sha256": "9ce6f0d4922f64ae21f0c3d652790a5d49ea178348356d22c9d64f8d34cd6d73"
+  },
+  "whisper_ledger": {
+   "bytes": 2748378,
+   "sha256": "2370b0e1b207941c7d7da1679b75ac8584e8e42596d6984dc19edcf4b7527fb3"
+  }
+ },
+ "meta": {
+  "captured": "2026-12-05",
+  "engine": "gigglebitch (python), float32, simd-deterministic",
+  "fullres": "1920x1280 native",
+  "image": "demo-tower.webp",
+  "note": "supersedes test_v1_baseline.json (float64, Dec 4, 2026) and the first float32 capture (Dec 5, 2026 ~07:38 UTC), which was taken while the VM still ran on a pre-AVX512 host: numpy's quicksort tie order and float32 reductions differ between AVX512 and AVX2 dispatch, so 28/77 renders changed when the VM moved hosts. the engine now uses stable sorts + float64 sort keys/means, and this baseline is verified identical with AVX512 on and off.",
+  "preview_1200": "1200x800 thumbnail",
+  "seed": 343
+ },
+ "preview_1200": {
+  "apostle_static": {
+   "bytes": 655995,
+   "sha256": "11fd418b4ce12cfcd3d9ac68587ac2cfd4793f7900f18a82c2cff09e29d96303"
+  },
+  "bad_reception_mass": {
+   "bytes": 943336,
+   "sha256": "19d0591bf794929b7d0cae2c9bb895516c2e6fbbe8f8766d1020c833311ea388"
+  },
+  "baroque_machine": {
+   "bytes": 36507,
+   "sha256": "c04bd6c733c96e3fa3dfb6755c61df584952010cd8e7d542104e7171859bc1da"
+  },
+  "braille_seance": {
+   "bytes": 499701,
+   "sha256": "3759389669b2314ab9de8be3c6f91295065a1e4b84dd13ef7056e1e77666824b"
+  },
+  "cathedral_of_broken_transmissions": {
+   "bytes": 1251911,
+   "sha256": "c5ef7f0ba225e84849b8ebdaa6bedf55cb821ee30417e6f6e9204844a969e04e"
+  },
+  "choir_malfunction": {
+   "bytes": 811440,
+   "sha256": "7cbaaf29a8a286d1cf91323a82f0a320f3a8602a1f54ee37d345d30ccb57e305"
+  },
+  "concrete_psalm": {
+   "bytes": 505915,
+   "sha256": "1cc181181df3b7c70f002853b87d9680d02ac81d06e0c053de39d4acb0403c24"
+  },
+  "concrete_tide": {
+   "bytes": 736723,
+   "sha256": "6cad344598c19ca529dc33991e1dab0e5e221852d9e67848be373a29ba1afb31"
+  },
+  "currency_rot": {
+   "bytes": 624785,
+   "sha256": "4cb35d36369cdc7ee11c2a907ca14abd450ee54378baa749a662b2789a2e9127"
+  },
+  "damp_palindrome": {
+   "bytes": 2870,
+   "sha256": "2eb6ca5a83e29362169dde48397451b1391fa9b05ce45dbe14ee244f2b04265d"
+  },
+  "dim_palindrome": {
+   "bytes": 951882,
+   "sha256": "80c23a6cc036643889ea87c1f89ec0982cb0d679a7dc53608acfab5daee2dc63"
+  },
+  "dot_matrix_requiem": {
+   "bytes": 489538,
+   "sha256": "230416cf13cb390a8cd3ff1372721e69e7f7bffece47c3f9837ecc4a8c440b7c"
+  },
+  "eight_layers_of_accountable_damp": {
+   "bytes": 72666,
+   "sha256": "6a8d953437288368b65ba28e15a2199fd986eeca81942a399a27613bff0ee40c"
+  },
+  "esophagus_of_light": {
+   "bytes": 811858,
+   "sha256": "01a2065eb17aef8472b34c5fa405db9156841bdeb81e576b74248a0822c136b2"
+  },
+  "faint_watermark": {
+   "bytes": 1094188,
+   "sha256": "25d08e06752c5286d9cd51482079c9ec542ab4346e351e949545723437e96d0a"
+  },
+  "feedback_chapel": {
+   "bytes": 1841288,
+   "sha256": "58d995e1ea9c6f55470605a5c4f8e1bbcf8566a660730b3a1c3f48f5a1a9cd92"
+  },
+  "five_fathoms_below_the_typeface": {
+   "bytes": 1910264,
+   "sha256": "2c9ab485fd848bf6174111e2f46088230e3fcfb29fbe11ee3f975763911125a8"
+  },
+  "fog_numerals": {
+   "bytes": 1521462,
+   "sha256": "767e613a86c8b1dc10a1b054908c3ab2af9265dbcb942aa1215c14932381deac"
+  },
+  "fungal_ledger": {
+   "bytes": 1108641,
+   "sha256": "7f1dc224b75c7599dd5c7ad1837b0e47b283268fd5a18121e10b5e8dcef061bf"
+  },
+  "grave_transmission": {
+   "bytes": 839908,
+   "sha256": "dec7cd683aefaa7ddd17342abfe47e1746cce97f5332be8b6176d30db0d3d55d"
+  },
+  "halftone_autopsy": {
+   "bytes": 7085,
+   "sha256": "e738d377bd1c7d938b2c866429e54f6a81b1f1caafaa897102c798e516eddc85"
+  },
+  "heat_stroke_noir": {
+   "bytes": 1289800,
+   "sha256": "9d7455a713a155e2e34667b5f9e97bcdb83d2e774472d16cb95cb8e7b11c6726"
+  },
+  "hush_of_the_archives": {
+   "bytes": 1097457,
+   "sha256": "1c6ec67e21a4f3c6ce37917bc18df20ce1839acaa27b1c9335d5e08294ae6d2a"
+  },
+  "inventory_of_haunted_frequencies": {
+   "bytes": 872952,
+   "sha256": "c4a1772422c5f52ef4dd8c5d1f27bf6e240c2bb5b5cadfd94d6231bd5352aea4"
+  },
+  "inverse_psalter": {
+   "bytes": 876500,
+   "sha256": "86f2857f1c0a0fc1379e5b28f24a1468f5565e0eb1074da7e7112390adff0421"
+  },
+  "jpeg_last_rites": {
+   "bytes": 809169,
+   "sha256": "30fb63cc545e11f3536c8ced64a579d51bbdac735d5dbbf8ba426776f7a0dae9"
+  },
+  "ledger_of_worms": {
+   "bytes": 1199200,
+   "sha256": "a177406829647f03674bc00113819baf08a3a4bb9fed285d801c4dd80282e911"
+  },
+  "low_tide_vigil": {
+   "bytes": 972325,
+   "sha256": "4c6694bd70f458ed79acce47f60e50d2af4b7d2d3b3c5f7456395ef7922fd986"
+  },
+  "matrix_funeral": {
+   "bytes": 43824,
+   "sha256": "c36c9598bd7d3dff6894d3da56977018ae5694c3cdb9366a27fdd3006bb1788e"
+  },
+  "meat_fax": {
+   "bytes": 2870,
+   "sha256": "2eb6ca5a83e29362169dde48397451b1391fa9b05ce45dbe14ee244f2b04265d"
+  },
+  "mildew_sonata": {
+   "bytes": 3008,
+   "sha256": "975059fd94ab9219d723f4207f28f4446a3163663391b333f835f3084143aeec"
+  },
+  "nine_forms_of_signal_rot": {
+   "bytes": 16452,
+   "sha256": "932e9ba014bf51532bca18beac36cf5ea7e49b681aed1e9269670ca689426977"
+  },
+  "omega_drowning": {
+   "bytes": 388204,
+   "sha256": "cf95e3181c4455f35367c47383a591a22aa869657b972a542ddcee74c14b60fb"
+  },
+  "oracle_indigestion": {
+   "bytes": 59147,
+   "sha256": "974d0521b1123578ae6d78649d7b392deb3b516378634948955baf4e2df960af"
+  },
+  "pale_transmission": {
+   "bytes": 1166700,
+   "sha256": "479bd7516aeeedcbee38eaad25d056c5eadee10b6b477f09ba50569cdb0ce7ef"
+  },
+  "petri_elegy": {
+   "bytes": 818382,
+   "sha256": "fbf9e0be78c98b37568c0c331067fd36bec9bb93fd6f39dedb9dfc7a3c07dc3b"
+  },
+  "pressure_gauge_heaven": {
+   "bytes": 1495739,
+   "sha256": "3903d305266695f5210d801ba5deca35780b219cc8304998af7d335480550636"
+  },
+  "printer_possession": {
+   "bytes": 62563,
+   "sha256": "70bff92265b54251e397521d8426e5033e91cab18d404b5544200f27784d3cf2"
+  },
+  "procession_of_the_unprintable": {
+   "bytes": 60992,
+   "sha256": "60b613a6e2624f60a632f66e4818422f7de363c8cc7a859bb6d71026404336be"
+  },
+  "projector_heat_death": {
+   "bytes": 1351740,
+   "sha256": "7db03ab93de9c4b7ea329b4ee93037098842ffe686954c62d9c57a68959978ea"
+  },
+  "quiet_misprint": {
+   "bytes": 1765448,
+   "sha256": "1cb1d59d0be53bf680ddc50eabbe753212eacddf2397f5ff47cec01774fb1d77"
+  },
+  "riso_misprint": {
+   "bytes": 1265211,
+   "sha256": "b62cb280019b4c35e41561120b10685e70abfb7d092dbb8720c495ee874f328a"
+  },
+  "roman_static": {
+   "bytes": 101865,
+   "sha256": "49d8ca1f57c869ca65b4a8306afa9f19914c60205d3da56419ca099e03fcae40"
+  },
+  "schwa_mirage": {
+   "bytes": 1071195,
+   "sha256": "e70dc5b977da33f6a649484f14c5c4be58046e23c5331c2b72bfdfddb6c9e04f"
+  },
+  "seven_sorrows_of_the_color_wheel": {
+   "bytes": 1405123,
+   "sha256": "15e4045540934ca48a13617bad891ce77b0389ae7a463d0f5284be72088f93b0"
+  },
+  "seven_transmissions_from_the_omega_sea": {
+   "bytes": 1212823,
+   "sha256": "d04eb376777f08ee56ba8629fa0194906de72bf12752f3d65c2f4bfe7a1ef5a1"
+  },
+  "six_movements_for_dying_projector": {
+   "bytes": 1409728,
+   "sha256": "10b225c5d2d6c6a9b6306a441dbadfbd64ef5a3a24ff45a70230cb5abefd960e"
+  },
+  "six_psalms_for_broken_halftone": {
+   "bytes": 671182,
+   "sha256": "e977f1cac7061661cf7f3d536c9d2e6ceb172ad99f8fea43e0a62c36f60af49e"
+  },
+  "slight_tide": {
+   "bytes": 1091841,
+   "sha256": "c23a783acc48c75b51a51271dda7c7703e71fc9ff299e636d203db0759339574"
+  },
+  "slow_tv_riot": {
+   "bytes": 1341282,
+   "sha256": "3be3c73bdc9c26017cf20216c1653ae28d4d25ba2d765b65fea62dc1a59aa546"
+  },
+  "soft_static_litany": {
+   "bytes": 1118530,
+   "sha256": "17550690e1ac4dd1c11926b3acd10d5eb9d5c0093f90e995a785be5b7c0136af"
+  },
+  "spectral_receipt": {
+   "bytes": 1029207,
+   "sha256": "2e0648e897b7f0b4f7f118e2bd189ab7336c2d9506e4dfc40a2dc0ddbb9ac8e1"
+  },
+  "spore_accounting": {
+   "bytes": 580425,
+   "sha256": "b88d2394b01c49bb6ea3ea6050aad414bd68842c3a5c2ae534d29abc5065cb90"
+  },
+  "stained_glass_funeral": {
+   "bytes": 807590,
+   "sha256": "071a9cac74bcc9146e5159252baf210a5f39faee0a756220f0ba0666fe44c84f"
+  },
+  "stutter_evangelism": {
+   "bytes": 1083254,
+   "sha256": "d6ce9dd9ee4e3ecf8f0cf379659f3924a7437983164816933e27d3cb386ba6df"
+  },
+  "the_automata_eat_the_city": {
+   "bytes": 19889,
+   "sha256": "88b1d8be5a69801116914f33c87bbae88859eb89b09c0af0a2e4dec12f3ef4d1"
+  },
+  "the_bureau_of_decay": {
+   "bytes": 108685,
+   "sha256": "1747e12a187ebc15326d37db2e7c4be0c61937f592b2ac56523fd24b28862d58"
+  },
+  "the_bureaucrat_of_broken_glass": {
+   "bytes": 135021,
+   "sha256": "44ee1deb0562d8570da7bb40239aca8cd4c671e3c8fc05852dd59d57f8fa4155"
+  },
+  "the_cathedral_eats_its_own_echo": {
+   "bytes": 1582344,
+   "sha256": "b4b04e1f31edb1f06059f10a11ad54afcb38d65ba227f58a6d3f646b2222dffc"
+  },
+  "the_choir_inverts_at_midnight": {
+   "bytes": 1219655,
+   "sha256": "ad584c5955a171276f79b807f3919978f4ba2520c19f4fd4fc5511a51fedc581"
+  },
+  "the_city_remembers_its_static": {
+   "bytes": 15209,
+   "sha256": "0fa7eaa6371ecfa485cc5e4dff26ad3075a639dfb512d6cba594e24cff56e4ac"
+  },
+  "the_fog_files_its_report": {
+   "bytes": 2368886,
+   "sha256": "cc7746ac61de0131fa20137ecd8bfde723ccafb55b1999d047e855b7ff98c7f6"
+  },
+  "the_inventory_of_unquiet_vowels": {
+   "bytes": 285031,
+   "sha256": "a13d43bc065b6a996146d855d3424fa5a9a5a7cdcea145b5c6a7ae1179809de0"
+  },
+  "the_ledger_grows_teeth": {
+   "bytes": 47149,
+   "sha256": "90893d56d99c4cba4290ee8718cdf830ac049217aa8e3338f203acac4d5c3fb2"
+  },
+  "the_mildew_writes_a_symphony": {
+   "bytes": 86801,
+   "sha256": "b656231c9f7296ad84605ef6cc5effc6cc4da1e235c29026180d0c8322e54fed"
+  },
+  "the_palindrome_eats_its_own_tail": {
+   "bytes": 1128588,
+   "sha256": "1047da80ade87e441b6a5e10f70da0b8b34a0cc11bd370087b3122b7d856e50e"
+  },
+  "the_projector_learns_to_grieve": {
+   "bytes": 626116,
+   "sha256": "4ec21602921d1a2112e830bd7ddfcb4e2ba3be45fa6ca50d16cd4330b6ae8610"
+  },
+  "the_receipt_becomes_the_ghost": {
+   "bytes": 1315886,
+   "sha256": "e25e2a5d91e6bba6bccba4b8b4da2cc8975fb8c72bde2364c29352689e190f73"
+  },
+  "the_spores_hold_a_census": {
+   "bytes": 707349,
+   "sha256": "e9ef5f77dd61b29e0f78d5bd2fc78db90f3261813deeab9e52c0d724100e72b3"
+  },
+  "transmission_erosion": {
+   "bytes": 753821,
+   "sha256": "46ff8c873f2affa9ab6c077e9c940d1b819350963f182c76b9f0b723b40a2816"
+  },
+  "transmission_from_the_mildew_garden": {
+   "bytes": 713256,
+   "sha256": "c424d5d435811f62fcfc25ef67b8bf90d04e54af488da6c3df21467af8bdb899"
+  },
+  "two_bit_apocalypse": {
+   "bytes": 5774,
+   "sha256": "60ea84f7628f9b2ce97f49dbe0dac9ef40994ba79778593d54593b241dbdc4eb"
+  },
+  "veil_of_minor_spores": {
+   "bytes": 1328363,
+   "sha256": "4facaa4517080ce95f214c967404deb419d7665e0e0328d544295a7a05984299"
+  },
+  "vhs_ghost": {
+   "bytes": 1253049,
+   "sha256": "73ad1a73fae201efff3280f9806210d10ea0ae0d395bbefd797f244429a77c8d"
+  },
+  "vowel_collapse": {
+   "bytes": 686005,
+   "sha256": "357e5febd1ce0fe9fda369ac58e9558722935e5d3a774d92dd9ed7afcc10049e"
+  },
+  "wet_socks": {
+   "bytes": 68875,
+   "sha256": "e9b4872d3f390c812e68b855d463335fef21c1688294bfc49e0738f1f47c4b97"
+  },
+  "whisper_ledger": {
+   "bytes": 1250689,
+   "sha256": "a37f66ac02c2cf089c4ce8573057a5382cdc3492c3f25527b739bc949030d231"
+  }
+ }
+}

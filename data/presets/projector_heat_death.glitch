@@ -1,0 +1,3 @@
+layer sine_warp amp 0.03..0.06 fade normal
+layer feedback gens 3..5 decay 0.55..0.75 fade screen 0.85
+layer scanline bands 5..12 fade overlay 0.5

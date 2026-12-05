@@ -1,0 +1,3 @@
+layer sine_warp amp 0.01..0.025 fade normal
+layer ghost_ascii palette low_tide detector darkness cell 13 dim 0.35 fade normal
+layer feedback gens 2..3 decay 0.6 fade overlay 0.5

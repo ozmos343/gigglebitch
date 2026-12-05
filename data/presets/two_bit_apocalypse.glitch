@@ -1,0 +1,3 @@
+layer dither levels 2 per_channel true fade normal
+layer block_displace blocks 8..16 fade difference 0.5
+layer ascii palette brutal detector lightness cell 12..16 fade screen 0.75

@@ -1,0 +1,5 @@
+layer row_echo echoes 12..24 max_gap 50..120 fade difference 0.5
+layer channel_smear window 40..100 mode max fade screen 0.7
+layer scanline bands 15..30 fade difference 0.4
+layer bit_plane plane 3..5 fade add 0.3
+layer ghost_ascii palette liturgical detector darkness cell 10 dim 0.35 fade normal

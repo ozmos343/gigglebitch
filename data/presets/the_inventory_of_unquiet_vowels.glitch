@@ -1,0 +1,7 @@
+layer chroma_drift buckets 4..7 drift 0.4..0.7 fade normal
+layer channel_smear window 30..65 mode max fade difference 0.5
+layer pixel_sort axis col thresh 70..150 fade screen 0.65
+layer hist_kidnap target bimodal fade overlay 0.6
+layer ascii palette phoneme_soup detector saturation cell 9 stochastic true fade normal
+layer row_echo echoes 6..12 fade add 0.3
+layer automata iterations 3..6 thresh 0.5..0.65 mode erode fade multiply 0.55

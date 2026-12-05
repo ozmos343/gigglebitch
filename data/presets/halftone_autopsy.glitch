@@ -1,0 +1,2 @@
+layer dither levels 3..5 fade overlay 0.5
+layer ascii palette moth_ball detector lightness cell 6..10 color false fade normal

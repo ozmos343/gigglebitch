@@ -1,0 +1,8 @@
+layer dither levels 2 per_channel true fade normal
+layer voronoi_shatter cells 10..18 max_shift 0.04..0.08 fade difference 0.5
+layer block_displace blocks 8..16 fade hard_light 0.5
+layer moire freq 0.4..0.65 amp 0.3..0.5 fade add 0.45
+layer ascii palette brutal detector lightness cell 12..18 fade screen 0.75
+layer channel_smear window 40..80 mode max fade overlay 0.6
+layer bit_plane plane 4..6 fade add 0.25
+layer jpeg_corrupt hits 4..10 fade overlay 0.4

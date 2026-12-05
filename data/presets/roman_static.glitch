@@ -1,0 +1,2 @@
+layer bit_plane plane 2..5 fade screen 0.5
+layer ascii palette static_litany detector lightness cell 9..13 stochastic true fade normal

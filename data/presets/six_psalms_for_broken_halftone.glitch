@@ -1,0 +1,6 @@
+layer ascii palette moth_ball detector lightness cell 6..10 fade normal
+layer dither levels 3..5 fade multiply 0.7
+layer channel_smear window 25..55 mode mean fade screen 0.6
+layer row_echo echoes 4..8 max_gap 25..60 fade overlay 0.5
+layer hist_kidnap target ramp fade difference 0.45
+layer ghost_ascii palette liturgical detector darkness cell 12 dim 0.3 fade screen 0.8

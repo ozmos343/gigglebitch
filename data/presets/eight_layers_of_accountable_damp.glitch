@@ -1,0 +1,8 @@
+layer row_echo echoes 5..10 max_gap 20..50 fade overlay 0.55
+layer automata iterations 4..8 thresh 0.45..0.6 mode erode fade difference 0.5
+layer hist_kidnap target ramp fade normal
+layer channel_smear window 30..60 mode mean fade screen 0.7
+layer moire amp 0.15..0.3 fade add 0.35
+layer ascii palette wet_socks detector lightness cell 11 fade normal
+layer dither levels 3 fade multiply 0.7
+layer feedback gens 2..3 decay 0.6 fade overlay 0.5

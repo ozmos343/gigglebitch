@@ -1,0 +1,8 @@
+layer hist_kidnap target bimodal fade normal
+layer automata iterations 7..13 thresh 0.4..0.55 mode grow fade add 0.55
+layer voronoi_shatter cells 5..10 max_shift 0.05..0.1 fade difference 0.5
+layer channel_shift amount 0.02..0.05 fade screen 0.8
+layer ascii palette debt detector saturation cell 11 stochastic true fade normal
+layer moire amp 0.15..0.3 fade overlay 0.55
+layer pixel_sort axis row thresh 60..130 fade multiply 0.65
+layer feedback gens 2..3 decay 0.65 fade screen 0.7

@@ -1,0 +1,2 @@
+layer automata iterations 8..14 thresh 0.45..0.6 mode grow fade overlay 0.6
+layer ghost_ascii palette debt detector darkness cell 10..14 dim 0.35 fade normal

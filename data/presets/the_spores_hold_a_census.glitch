@@ -1,0 +1,7 @@
+layer automata iterations 8..14 thresh 0.35..0.5 mode grow fade add 0.5
+layer automata iterations 3..6 thresh 0.5..0.65 mode erode fade difference 0.4
+layer hist_kidnap target flat fade normal
+layer channel_smear window 20..45 mode mean fade screen 0.6
+layer ascii palette sparse detector darkness cell 13 fade multiply 0.85
+layer dither levels 4 fade overlay 0.5
+layer scanline bands 6..12 fade screen 0.55

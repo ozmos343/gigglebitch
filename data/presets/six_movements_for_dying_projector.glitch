@@ -1,0 +1,6 @@
+layer sine_warp amp 0.01..0.03 wavelength 40..100 fade normal
+layer feedback gens 2..4 decay 0.5..0.7 shift 2..6 fade overlay 0.8
+layer moire amp 0.15..0.3 freq 0.4..0.6 fade add 0.4
+layer channel_shift amount 0.01..0.04 fade screen 0.75
+layer pixel_sort axis col thresh 60..140 fade multiply 0.6
+layer ghost_ascii palette dense detector edges cell 9 dim 0.4 fade normal

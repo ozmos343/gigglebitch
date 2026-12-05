@@ -1,0 +1,7 @@
+layer jpeg_corrupt hits 8..18 fade normal
+layer scanline bands 12..25 fade difference 0.5
+layer row_echo echoes 10..20 fade screen 0.55
+layer automata iterations 3..7 thresh 0.5..0.65 mode erode fade multiply 0.6
+layer moire freq 0.35..0.55 amp 0.2..0.35 fade overlay 0.5
+layer channel_smear window 25..60 mode max fade screen 0.65
+layer ascii palette aphasia detector lightness cell 14 stochastic true fade normal

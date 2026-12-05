@@ -1,0 +1,2 @@
+layer channel_smear window 40..80 mode mean channel 0..2 fade screen 0.75
+layer ghost_ascii palette liturgical detector saturation cell 10 dim 0.3 fade normal

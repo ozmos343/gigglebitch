@@ -1,0 +1,3 @@
+layer pixel_sort axis col thresh 120..180 fade overlay 0.3
+layer sine_warp amp 0.005..0.012 fade normal
+layer ghost_ascii palette wet_socks detector darkness cell 14 dim 0.6 glyph_opacity 0.4 fade normal

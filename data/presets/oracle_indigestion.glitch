@@ -1,0 +1,2 @@
+layer voronoi_shatter cells 10..20 max_shift 0.04..0.09 fade difference 0.5
+layer ascii palette baroque detector saturation cell 8 stochastic true fade normal

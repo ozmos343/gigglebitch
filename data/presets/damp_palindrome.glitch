@@ -1,0 +1,3 @@
+layer row_echo echoes 5..10 max_gap 30..70 fade overlay 0.55
+layer ascii palette wet_socks detector lightness cell 11 fade normal
+layer sine_warp amp 0.015..0.03 fade difference 0.35

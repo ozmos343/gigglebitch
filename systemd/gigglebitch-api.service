@@ -1,0 +1,23 @@
+# draft — copy to /etc/systemd/system/gigglebitch-api.service on the ec2 box
+# and adjust the paths / user. do not deploy from here.
+[Unit]
+Description=gigglebitch api (python gigglebitch engine)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/gigglebitch-api
+Environment=PYTHONHASHSEED=0
+Environment=PYTHONPATH=/home/ubuntu/gigglebitch-api
+Environment=GIGGLE_API_HOST=127.0.0.1
+Environment=GIGGLE_API_PORT=8000
+# GIGGLE_API_TOKEN, GIGGLE_DATA_DIR and GIGGLE_OWNERS come from /home/ubuntu/gigglebitch-api/.env (EnvironmentFile) — set them, don't leave posts open. GIGGLE_DATA_DIR=/home/ubuntu/gigglebitch-data (live data, outside the deploy tree)
+EnvironmentFile=-/home/ubuntu/gigglebitch-api/.env
+ExecStart=/home/ubuntu/gigglebitch-api/.venv/bin/uvicorn server:app --host 127.0.0.1 --port 8000
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+layer sine_warp amp 0.005..0.012 wavelength 60..120 fade normal
+layer ghost_ascii palette sparse detector lightness cell 14 dim 0.55 glyph_opacity 0.5 fade normal
+layer channel_shift amount 0.003..0.008 fade screen 0.5

@@ -1,0 +1,3 @@
+layer sine_warp amp 0.006..0.015 wavelength 80..140 fade normal
+layer channel_smear window 15..30 mode mean fade screen 0.35
+layer ghost_ascii palette low_tide detector darkness cell 15 dim 0.6 glyph_opacity 0.45 fade normal

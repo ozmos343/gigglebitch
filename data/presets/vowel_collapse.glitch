@@ -1,0 +1,2 @@
+layer chroma_drift buckets 4..6 drift 0.4..0.7 fade normal
+layer ascii palette phoneme_soup detector saturation cell 10 stochastic true fade overlay 0.85

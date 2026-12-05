@@ -1,0 +1,6 @@
+layer hist_kidnap target ramp fade normal
+layer sine_warp amp 0.02..0.05 wavelength 50..90 fade normal
+layer feedback gens 2..4 decay 0.6..0.75 shift 4..8 fade screen 0.8
+layer moire amp 0.1..0.2 freq 0.3..0.5 fade overlay 0.5
+layer ghost_ascii palette low_tide detector lightness cell 10 dim 0.4 fade normal
+layer channel_shift amount 0.01..0.03 fade difference 0.4

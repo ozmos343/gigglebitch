@@ -1,0 +1,6 @@
+layer chroma_drift buckets 5..8 drift 0.3..0.6 fade normal
+layer channel_shift amount 0.02..0.05 fade difference 0.45
+layer hist_kidnap target bimodal fade normal
+layer automata iterations 4..9 thresh 0.45..0.6 mode erode fade screen 0.55
+layer ghost_ascii palette phoneme_soup detector darkness cell 11 dim 0.35 fade normal
+layer jpeg_corrupt hits 5..12 fade overlay 0.5

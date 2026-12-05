@@ -1,0 +1,10 @@
+layer row_echo echoes 10..18 max_gap 35..75 fade difference 0.5
+layer feedback gens 3..5 decay 0.55..0.7 shift 3..7 fade screen 0.8
+layer automata iterations 4..8 thresh 0.4..0.55 mode grow fade add 0.45
+layer channel_smear window 30..60 mode mean fade overlay 0.6
+layer hist_kidnap target bimodal fade multiply 0.65
+layer ghost_ascii palette liturgical detector edges cell 10 dim 0.4 fade normal
+layer moire amp 0.12..0.22 fade add 0.3
+layer sine_warp amp 0.01..0.02 fade screen 0.55
+layer bit_plane plane 5..7 fade overlay 0.35
+layer jpeg_corrupt hits 5..11 fade overlay 0.45

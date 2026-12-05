@@ -1,0 +1,7 @@
+layer bit_plane plane 1..3 fade screen 0.5
+layer row_echo echoes 15..30 max_gap 30..80 fade difference 0.55
+layer channel_smear window 35..75 mode max fade screen 0.7
+layer automata iterations 5..9 thresh 0.4..0.55 mode erode fade multiply 0.6
+layer dither levels 2..4 fade hard_light 0.5
+layer ascii palette static_litany detector edges cell 9 stochastic true fade normal
+layer jpeg_corrupt hits 6..14 fade overlay 0.5

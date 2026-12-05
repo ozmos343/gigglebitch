@@ -1,0 +1,10 @@
+layer automata iterations 8..15 thresh 0.35..0.5 mode grow fade add 0.5
+layer automata iterations 4..7 thresh 0.5..0.65 mode erode fade difference 0.45
+layer chroma_drift buckets 3..6 drift 0.3..0.55 fade normal
+layer hist_kidnap target ramp fade screen 0.6
+layer row_echo echoes 5..10 fade overlay 0.5
+layer ascii palette low_tide detector saturation cell 12 fade normal
+layer channel_shift amount 0.01..0.025 fade difference 0.4
+layer moire amp 0.08..0.18 fade add 0.3
+layer dither levels 4..6 fade multiply 0.6
+layer feedback gens 2..3 decay 0.65 fade screen 0.7

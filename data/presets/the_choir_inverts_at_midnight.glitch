@@ -1,0 +1,7 @@
+layer hist_kidnap target bimodal fade difference 0.6
+layer pixel_sort axis row thresh 40..100 fade overlay 0.6
+layer channel_shift amount 0.03..0.06 fade screen 0.85
+layer bit_plane plane 2..4 fade add 0.3
+layer automata iterations 6..11 thresh 0.35..0.5 mode grow fade difference 0.5
+layer ghost_ascii palette liturgical detector darkness cell 13 dim 0.25 fade normal
+layer sine_warp amp 0.02..0.04 fade overlay 0.5

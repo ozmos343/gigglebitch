@@ -1,0 +1,3 @@
+layer jpeg_corrupt hits 10..25 fade normal
+layer channel_shift amount 0.01..0.04 fade screen 0.8
+layer ascii palette aphasia detector lightness cell 14..18 fade overlay 0.5

@@ -1,0 +1,3 @@
+layer row_echo echoes 10..20 max_gap 40..90 fade difference 0.6
+layer channel_smear window 30..70 mode max fade screen 0.7
+layer jpeg_corrupt hits 6..14 fade overlay 0.5
