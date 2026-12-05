@@ -37,6 +37,7 @@ and in the DSL), and the rust ascii canvas is always black.
 """
 
 import inspect
+import io
 import json
 import logging
 import os
@@ -229,6 +230,28 @@ def _stash_warnings(pipeline, warnings):
             return
 
 
+def _sidecar_files(pipeline, img):
+    """the multipart request body the sidecar takes: the raw RGB
+    bytes as the "image" part, the width/height/seed/steps as JSON
+    in the "meta" part. shared by /render and /preview — the two
+    endpoints take the same request, only the response differs."""
+    from PIL import Image
+
+    rgb = img.convert("RGB")
+    w, h = rgb.size
+    meta = {
+        "width": w,
+        "height": h,
+        "steps": pipeline_to_steps(pipeline),
+        "seed": int(pipeline.seed),
+    }
+    files = {
+        "image": ("image.rgb", rgb.tobytes(), "application/octet-stream"),
+        "meta": (None, json.dumps(meta), "application/json"),
+    }
+    return files, w, h
+
+
 def render_sidecar(pipeline, img):
     """one render through the standalone sidecar. returns a Pillow
     RGB image, like render_pipeline. raises SidecarUnavailable
@@ -251,18 +274,7 @@ def render_sidecar(pipeline, img):
     from PIL import Image
 
     url = sidecar_url()
-    rgb = img.convert("RGB")
-    w, h = rgb.size
-    meta = {
-        "width": w,
-        "height": h,
-        "steps": pipeline_to_steps(pipeline),
-        "seed": int(pipeline.seed),
-    }
-    files = {
-        "image": ("image.rgb", rgb.tobytes(), "application/octet-stream"),
-        "meta": (None, json.dumps(meta), "application/json"),
-    }
+    files, w, h = _sidecar_files(pipeline, img)
     try:
         with httpx.Client(timeout=SIDECAR_TIMEOUT_S, trust_env=False) as client:
             with client.stream(
@@ -312,6 +324,178 @@ def render_sidecar(pipeline, img):
     except httpx.HTTPError as e:
         raise SidecarUnavailable(f"sidecar transport error: {e}") from e
     return Image.frombytes("RGB", (w, h), buf)
+
+
+def _multipart_boundary(content_type: str) -> bytes | None:
+    """the boundary= parameter of a multipart Content-Type, or
+    None when there is none."""
+    for part in content_type.split(";"):
+        part = part.strip()
+        if part.lower().startswith("boundary="):
+            b = part[len("boundary="):].strip().strip('"')
+            if b:
+                return b.encode("ascii", "ignore") or None
+    return None
+
+
+def _iter_multipart_parts(response, boundary: bytes):
+    """yield (content_type, body) parts from a streaming
+    multipart/x-mixed-replace response, in order. the buffer only
+    ever holds one part plus a little slack: a part is yielded
+    whole once its closing delimiter is seen, so the JPEG parts
+    (~tens of KB) flow promptly and only the final raw RGB part
+    is held until complete. raises ValueError on a malformed or
+    truncated stream. the boundary is 32 random hex chars, so a
+    JPEG body containing the full `\\r\\n--boundary` sequence is
+    not a real risk — the same property every multipart parser
+    has, and the sidecar generates the boundary per request."""
+    delim = b"--" + boundary
+    buf = bytearray()
+    chunks = response.iter_bytes()
+    exhausted = False
+
+    def _more():
+        nonlocal exhausted
+        if exhausted:
+            return False
+        try:
+            buf.extend(next(chunks))
+        except StopIteration:
+            exhausted = True
+            return False
+        return True
+
+    def _find(needle):
+        while True:
+            i = buf.find(needle)
+            if i != -1:
+                return i
+            if not _more():
+                return -1
+
+    # preamble: the first delimiter. the sidecar sends none, but
+    # the parser tolerates one.
+    i = _find(delim)
+    if i == -1:
+        raise ValueError("preview stream has no multipart boundary")
+    del buf[: i + len(delim)]
+    while True:
+        # right after a delimiter: "--" closes the body, "\r\n"
+        # opens the next part.
+        while len(buf) < 2 and _more():
+            pass
+        if len(buf) < 2:
+            raise ValueError("preview stream ended mid-part")
+        if bytes(buf[:2]) == b"--":
+            return
+        if bytes(buf[:2]) != b"\r\n":
+            raise ValueError("malformed preview multipart (expected CRLF after boundary)")
+        del buf[:2]
+        h = _find(b"\r\n\r\n")
+        if h == -1:
+            raise ValueError("preview part headers never end")
+        headers = bytes(buf[:h]).decode("utf-8", "replace")
+        del buf[: h + 4]
+        ctype = "application/octet-stream"
+        for line in headers.split("\r\n"):
+            if line.lower().startswith("content-type:"):
+                ctype = line.split(":", 1)[1].strip().lower()
+        b = _find(b"\r\n" + delim)
+        if b == -1:
+            raise ValueError("preview stream ended mid-part")
+        body = bytes(buf[:b])
+        del buf[: b + 2 + len(delim)]
+        yield ctype, body
+
+
+def render_sidecar_preview(pipeline, img):
+    """stream per-layer preview frames from the sidecar's /preview
+    endpoint. a generator yielding (content_type, body) parts in
+    order: one image/jpeg per layer (~400px wide, downscaled and
+    encoded in the sidecar), then a final ("image/png", bytes)
+    part — the PNG is encoded here with Pillow, exactly like
+    /render, so it is byte-identical to the buffered render for
+    the same input. the request is the same multipart shape as
+    render_sidecar. raises SidecarUnavailable on fast failures
+    (unreachable, non-200, a response that is not multipart, an
+    unexpected part type) so the caller can fall back to a
+    buffered PNG; a failure mid-stream (a truncated stream, a
+    render that died after some layers) raises ValueError and the
+    stream ends without a final part. the generator holds the
+    httpx stream open across yields, so the caller must drive it
+    to exhaustion or close it. warnings do not ride on this path
+    (the sidecar cannot know them before the first frame goes
+    out) — the final PNG is the contract, not the warnings."""
+    from PIL import Image
+
+    url = sidecar_url()
+    files, w, h = _sidecar_files(pipeline, img)
+    try:
+        with httpx.Client(timeout=SIDECAR_TIMEOUT_S, trust_env=False) as client:
+            with client.stream(
+                "POST", url.rstrip("/") + "/preview", files=files
+            ) as r:
+                if r.status_code == 504:
+                    raise ValueError("sidecar preview timed out (over 60s)")
+                if r.status_code != 200:
+                    try:
+                        detail = r.read().decode("utf-8", "replace")[:200]
+                        try:
+                            detail = json.loads(detail).get("error", detail)
+                        except Exception:
+                            pass
+                    except Exception:
+                        detail = f"HTTP {r.status_code}"
+                    if r.status_code == 400:
+                        logger.error(
+                            "sidecar rejected valid steps for preview (%s) — the two step "
+                            "parsers have diverged: %s",
+                            r.status_code,
+                            detail,
+                        )
+                    raise SidecarUnavailable(
+                        f"sidecar preview failed ({r.status_code}): {detail}"
+                    )
+                boundary = _multipart_boundary(r.headers.get("content-type", ""))
+                if boundary is None:
+                    raise SidecarUnavailable(
+                        "sidecar preview did not return multipart "
+                        f"({r.headers.get('content-type', '')!r})"
+                    )
+                saw_final = False
+                for part_ctype, body in _iter_multipart_parts(r, boundary):
+                    if part_ctype == "image/jpeg":
+                        yield ("image/jpeg", body)
+                    elif part_ctype == "application/octet-stream":
+                        if len(body) != w * h * 3:
+                            raise SidecarUnavailable(
+                                f"sidecar preview final part is {len(body)} bytes, "
+                                f"expected {w * h * 3} raw RGB"
+                            )
+                        final = Image.frombytes("RGB", (w, h), body)
+                        out = io.BytesIO()
+                        final.save(out, format="PNG")
+                        yield ("image/png", out.getvalue())
+                        saw_final = True
+                    else:
+                        raise SidecarUnavailable(
+                            f"unexpected preview part {part_ctype!r}"
+                        )
+                if not saw_final:
+                    raise ValueError(
+                        "sidecar preview stream ended without a final frame"
+                    )
+    except httpx.ConnectTimeout as e:
+        raise SidecarUnavailable(f"sidecar connect timed out: {e}") from e
+    except httpx.ConnectError as e:
+        raise SidecarUnavailable(f"sidecar unreachable: {e}") from e
+    except httpx.InvalidURL as e:
+        raise SidecarUnavailable(f"bad sidecar URL {url!r}: {e}") from e
+    except httpx.TimeoutException as e:
+        # a read timeout: the render itself ran past the clock.
+        raise ValueError(f"sidecar preview timed out: {e}") from e
+    except httpx.HTTPError as e:
+        raise SidecarUnavailable(f"sidecar preview transport error: {e}") from e
 
 
 def run_pipeline(pipeline, img):

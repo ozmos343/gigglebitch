@@ -62,13 +62,15 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
 
 # vendored engine, lives in ./gigglebitch/ — see gigglebitch/VENDORED.md
 from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import registers filters)
 from gigglebitch._rust import (
+    SidecarUnavailable,
+    render_sidecar_preview,
     renderer_mode,
     run_pipeline,
     rust_core_available,
@@ -1659,3 +1661,140 @@ async def render(
         media_type="image/png",
         headers=headers,
     )
+
+
+# ---------- preview stream ----------
+
+def _multipart_part(boundary: str, content_type: str, body: bytes) -> bytes:
+    """one part of a multipart/x-mixed-replace body."""
+    return (
+        f"--{boundary}\r\nContent-Type: {content_type}\r\n"
+        f"Content-Length: {len(body)}\r\n\r\n"
+    ).encode() + body + b"\r\n"
+
+
+@app.post("/preview/stream")
+async def preview_stream(
+    image: UploadFile | None = File(default=None),
+    preset: str | None = Form(default=None),
+    dsl: str | None = Form(default=None),
+    dsl_file: UploadFile | None = File(default=None),
+    seed: int = Form(default=DEFAULT_SEED),
+):
+    """per-layer preview stream for the web IDE. multipart image +
+    exactly one of preset/dsl/dsl_file, ephemeral, public — the
+    same auth rules as an ephemeral /render (no token, nothing
+    stored). success is multipart/x-mixed-replace: one image/jpeg
+    part per layer (~400px wide), then a final image/png part,
+    byte-identical to what buffered /render returns for the same
+    input. when the sidecar is unavailable the response is a
+    plain buffered PNG instead, so the frontend falls back cleanly
+    to a static preview. no image_id / save: the IDE always sends
+    the image it is previewing, and a preview is never stored.
+    the first part is pulled eagerly: if the sidecar fails before
+    it, the fallback PNG is still available. once the first part
+    is out the stream is committed, and a later failure just ends
+    it early (the frontend then re-requests a buffered render,
+    which surfaces the real error)."""
+    # exactly one pipeline source (same shape as /render)
+    sources = [s for s in (preset, dsl, dsl_file) if s]
+    if len(sources) == 0:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "no pipeline given", "errors": ["give exactly one of: preset, dsl, or dsl_file"]},
+        )
+    if len(sources) > 1:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "too many pipelines", "errors": ["give exactly one of: preset, dsl, or dsl_file"]},
+        )
+    if image is None:
+        return JSONResponse(
+            status_code=400,
+            content={"detail": "no image given", "errors": ["give an image upload"]},
+        )
+
+    if preset:
+        preset_entry = resolve_preset(preset)
+        if preset_entry is None:
+            return JSONResponse(
+                status_code=404, content={"detail": "unknown preset", "errors": [f"no preset named {preset!r}"]}
+            )
+        dsl_text = preset_entry["dsl"]
+        preset_name = preset
+    elif dsl_file is not None:
+        raw = await dsl_file.read()
+        if len(raw) > 64 * 1024:
+            return JSONResponse(status_code=400, content={"detail": "dsl file too large", "errors": ["max 64kb"]})
+        try:
+            dsl_text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            return JSONResponse(status_code=400, content={"detail": "dsl file is not utf-8", "errors": ["dsl must be utf-8 text"]})
+        preset_name = dsl_file.filename or "dsl_file"
+    else:
+        dsl_text = dsl or ""
+        preset_name = "-"
+
+    try:
+        pipeline, layers = validate_dsl(dsl_text, seed)
+    except ValueError as e:
+        return JSONResponse(status_code=400, content={"detail": "invalid dsl", "errors": [str(e)]})
+
+    raw_image = await image.read()
+    try:
+        img, _ = image_bytes_to_rgb(raw_image)
+    except HTTPException as e:
+        return JSONResponse(status_code=e.status_code, content={"detail": e.detail, "errors": [e.detail]})
+
+    headers = {
+        "X-Giggle-Seed": str(seed),
+        "X-Giggle-Preset": preset_name,
+        "X-Giggle-Layers": str(layers),
+    }
+
+    if sidecar_url():
+        parts = None
+        first = None
+        try:
+            parts = render_sidecar_preview(pipeline, img)
+            first = await asyncio.to_thread(next, parts)
+        except (SidecarUnavailable, ValueError, StopIteration):
+            # sidecar down, rejected, or failed before the first
+            # part — fall through to the buffered PNG below. a
+            # ValueError here means the stream died early with no
+            # part at all; the buffered render is still the honest
+            # answer (and surfaces the real error if the render
+            # itself is what failed).
+            parts = None
+            first = None
+        if parts is not None:
+            boundary = secrets.token_hex(16)
+
+            def _stream():
+                yield _multipart_part(boundary, first[0], first[1])
+                for ctype, body in parts:
+                    yield _multipart_part(boundary, ctype, body)
+                yield f"--{boundary}--\r\n".encode()
+
+            return StreamingResponse(
+                _stream(),
+                media_type=f"multipart/x-mixed-replace; boundary={boundary}",
+                headers=headers,
+            )
+
+    # fallback: a plain buffered PNG, same bytes as /render.
+    def _run():
+        return run_pipeline(pipeline, img)
+
+    try:
+        out_img = await asyncio.wait_for(asyncio.to_thread(_run), timeout=RENDER_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return JSONResponse(
+            status_code=504, content={"detail": "render timed out", "errors": [f"over {RENDER_TIMEOUT_S}s"]}
+        )
+    except Exception as e:
+        return JSONResponse(status_code=500, content={"detail": "render failed", "errors": [str(e)]})
+
+    buf = io.BytesIO()
+    out_img.save(buf, format="PNG")
+    return Response(content=buf.getvalue(), media_type="image/png", headers=headers)
