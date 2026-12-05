@@ -301,6 +301,46 @@ def main():
         check("preview missing image part -> 400", r.status_code == 400,
               f"{r.status_code} {r.text[:120]}")
 
+        # ---- preview final part == buffered render, all 7 hash cases ----
+        # the hook only runs on the /preview path, so this is the
+        # proof it moves no pixel: for each case the final raw RGB
+        # part of the preview stream must hash-identically match
+        # the buffered /render pixels, and the frame count must be
+        # one per fx op plus one per block exit.
+        for name, dsl_text, w, hgt in CASES:
+            dsl = _dsl_for((name, dsl_text, w, hgt))
+            img = _tower(w, hgt)
+            ref = _render(dsl, img)
+            ref_sha = _sha(ref)
+            from gigglebitch._rust import pipeline_to_steps
+            from gigglebitch.dsl import compile_dsl
+            pipe = compile_dsl(dsl, 343)
+            meta = {"width": w, "height": hgt, "seed": 343,
+                    "steps": pipeline_to_steps(pipe)}
+            rgb = img.convert("RGB").tobytes()
+            body, ctype = _mp([
+                ("image", "image.rgb", "application/octet-stream", rgb),
+                ("meta", None, "application/json", json.dumps(meta).encode()),
+            ])
+            r = httpx.post(SIDECAR_URL + "/preview", content=body,
+                           headers={"Content-Type": ctype},
+                           timeout=60, trust_env=False)
+            ok = False
+            detail = f"{r.status_code}"
+            if r.status_code == 200:
+                boundary = r.headers["content-type"].split("boundary=")[1]
+                parts = _parse_mixed(r.content, boundary)
+                jpegs = [p for p in parts if p[0] == "image/jpeg"]
+                raws = [p for p in parts if p[0] == "application/octet-stream"]
+                n_fx = sum(1 for s in meta["steps"] if s["op"] == "effect")
+                n_exit = sum(1 for s in meta["steps"] if s["op"] == "exit")
+                ok = (len(jpegs) == n_fx + n_exit and len(raws) == 1
+                      and hashlib.sha256(raws[0][1]).hexdigest() == ref_sha)
+                detail = (f"{len(jpegs)} jpeg (want {n_fx + n_exit}), "
+                          f"final {'== buffered' if raws and hashlib.sha256(raws[0][1]).hexdigest() == ref_sha else '!= buffered'}")
+            check(f"preview final == buffered, frames per layer: {name}",
+                  ok, detail)
+
         old_json = json.dumps({
             "image_b64": base64.b64encode(img_bytes).decode("ascii"),
             "width": 2, "height": 2, "seed": 343,
