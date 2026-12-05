@@ -115,6 +115,14 @@ def main():
             out = fx.apply(img.copy(), random.Random(343),
                            history=[img.copy(), img.copy()])
         except Exception as e:  # noqa: BLE001 - collecting names
+            # the glitché-parity effects are rust-only by design
+            # (Dec 5, 2026): their python stubs raise a clean
+            # rust-only error instead of rendering. they are not
+            # python-engine effects, so the float32 check does not
+            # apply to them — the rust side has its own dtype
+            # coverage in cargo test.
+            if "rust core only" in str(e):
+                continue
             bad_dtype.append(f"{name}: raised {e}")
             continue
         if not isinstance(out, np.ndarray) or out.dtype != np.float32:
@@ -224,7 +232,12 @@ def main():
     # numpy's quicksort orders tied luminance values differently
     # under AVX512 vs AVX2, and float32 means differ in the last
     # ulp. the fixes are stable sorts + float64 sort keys/means.
-    # this check renders three sensitive presets in-process, then
+    # a second host move the same day (AVX512 host -> AVX2-only
+    # host) drifted one more preset by 6 pixels: np.convolve's
+    # float32 kernel is vectorized per dispatch, so channel_smear
+    # mean mode now uses a float64 prefix-sum sliding mean instead
+    # (see _sliding_mean_same_2d in filters/glitch.py).
+    # this check renders four sensitive presets in-process, then
     # in a subprocess with AVX512 disabled, and requires identical
     # hashes — if the engine is dispatch-dependent, this fails.
     check("simd: renders identical with AVX512 on and off",
@@ -272,19 +285,24 @@ def main():
 
 
 def _simd_stable():
-    """render three dispatch-sensitive presets in-process, then in a
+    """render four dispatch-sensitive presets in-process, then in a
     subprocess with AVX512 disabled (NPY_DISABLE_CPU_FEATURES), and
-    require byte-identical hashes. the presets cover the three
+    require byte-identical hashes. the presets cover the four
     mechanisms that differed across dispatch: pixel_sort (argsort
     ties), hist_kidnap (argsort ties + float32 mean), ascii (detector
-    mean). returns True when all three match."""
+    mean), channel_smear mean mode (np.convolve's float32 kernel is
+    vectorized differently per dispatch — replaced Dec 5, 2026 by
+    a float64 prefix-sum sliding mean; six_psalms drifted by 6
+    pixels on a host move before the fix). returns True when all
+    four match."""
     import hashlib
     import io
     import subprocess
     import tempfile
     from PIL import Image
     from gigglebitch.presets import PRESETS
-    names = ["concrete_psalm", "the_bureaucrat_of_broken_glass", "mildew_sonata"]
+    names = ["concrete_psalm", "the_bureaucrat_of_broken_glass", "mildew_sonata",
+             "six_psalms_for_broken_halftone"]
     src = Image.open(HERE.parent / "vercel-apps" / "gigglebitch" / "assets" / "demo-tower.webp").convert("RGB")
     src.thumbnail((1200, 800))
 

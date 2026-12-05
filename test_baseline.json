@@ -21,8 +21,8 @@
    "sha256": "674b5be2221f9eafe6bc58995002732263fa2730391d0d46730ed141424c072c"
   },
   "choir_malfunction": {
-   "bytes": 1733443,
-   "sha256": "54332eba800691abb7f4cdb8ed8ee36009e648760a7e0e2e4065300016d4dc06"
+   "bytes": 1733441,
+   "sha256": "82a640ac1928050e7f983b1c131f59af12d03137faab137d58a0b6188d7ec10e"
   },
   "concrete_psalm": {
    "bytes": 1119989,
@@ -189,8 +189,8 @@
    "sha256": "e9fcee99cb52da5782562ad892799841300ecffbc3cf846abc69e9706df6a902"
   },
   "six_psalms_for_broken_halftone": {
-   "bytes": 1579717,
-   "sha256": "3302ca9589ed018e8de459bf43bd0bc4025fe975b21ff941d009b1b1ac7385d2"
+   "bytes": 1579676,
+   "sha256": "b7369b13db73ad4919faac9a883d729e570f6f3f6edab034c64b1aee4bc9be75"
   },
   "slight_tide": {
    "bytes": 2383926,
@@ -233,8 +233,8 @@
    "sha256": "23b05053aea87a716ea6c2628d3469680edba15f9a65e2caae8588f6a74d028c"
   },
   "the_cathedral_eats_its_own_echo": {
-   "bytes": 3782836,
-   "sha256": "cf84acb2baf9cb67b437bbec6fccaf6d41770eb32aecbf4be8fbc9572d3ebb60"
+   "bytes": 4151472,
+   "sha256": "7e1c8bb33fd70ee2b3babdeaaede3d12359cbee6f89fb53fc94938901ab9bce7"
   },
   "the_choir_inverts_at_midnight": {
    "bytes": 2964439,
@@ -314,7 +314,7 @@
   "engine": "gigglebitch (python), float32, simd-deterministic",
   "fullres": "1920x1280 native",
   "image": "demo-tower.webp",
-  "note": "supersedes test_v1_baseline.json (float64, Dec 4, 2026) and the first float32 capture (Dec 5, 2026 ~07:38 UTC), which was taken while the VM still ran on a pre-AVX512 host: numpy's quicksort tie order and float32 reductions differ between AVX512 and AVX2 dispatch, so 28/77 renders changed when the VM moved hosts. the engine now uses stable sorts + float64 sort keys/means, and this baseline is verified identical with AVX512 on and off.",
+  "note": "supersedes test_v1_baseline.json (float64, Dec 4, 2026) and the first float32 capture (Dec 5, 2026 ~07:38 UTC), which was taken while the VM still ran on a pre-AVX512 host: numpy's quicksort tie order and float32 reductions differ between AVX512 and AVX2 dispatch, so 28/77 renders changed when the VM moved hosts. the engine now uses stable sorts + float64 sort keys/means, and this baseline is verified identical with AVX512 on and off. second re-capture Dec 5, 2026 (rust-core build): channel_smear mean mode switched from np.convolve (whose float32 kernel is vectorized per dispatch \u2014 a later host move to an AVX2-only host drifted six_psalms_for_broken_halftone by 6 pixels) to a float64 prefix-sum sliding mean; 3 presets changed (choir_malfunction, six_psalms_for_broken_halftone, the_cathedral_eats_its_own_echo \u2014 the only three of the seven channel_smear-mean presets where a 1-ulp difference crossed a truncation boundary). verified identical with AVX512 on and off (test_memory simd check, now 4 presets).",
   "preview_1200": "1200x800 thumbnail",
   "seed": 343
  },
@@ -340,8 +340,8 @@
    "sha256": "c5ef7f0ba225e84849b8ebdaa6bedf55cb821ee30417e6f6e9204844a969e04e"
   },
   "choir_malfunction": {
-   "bytes": 811440,
-   "sha256": "7cbaaf29a8a286d1cf91323a82f0a320f3a8602a1f54ee37d345d30ccb57e305"
+   "bytes": 811438,
+   "sha256": "d1fc6f3f4cd0f140d2da4b0e3e572a053b7ea3ad188e3130d9c3dd86f1e0d8c4"
   },
   "concrete_psalm": {
    "bytes": 505915,
@@ -508,8 +508,8 @@
    "sha256": "10b225c5d2d6c6a9b6306a441dbadfbd64ef5a3a24ff45a70230cb5abefd960e"
   },
   "six_psalms_for_broken_halftone": {
-   "bytes": 671182,
-   "sha256": "e977f1cac7061661cf7f3d536c9d2e6ceb172ad99f8fea43e0a62c36f60af49e"
+   "bytes": 671179,
+   "sha256": "e3ef5b82e1fcea1c93df10c00ee8d386416f312da7f14a7be60abb5e4c2c4255"
   },
   "slight_tide": {
    "bytes": 1091841,
@@ -552,8 +552,8 @@
    "sha256": "44ee1deb0562d8570da7bb40239aca8cd4c671e3c8fc05852dd59d57f8fa4155"
   },
   "the_cathedral_eats_its_own_echo": {
-   "bytes": 1582344,
-   "sha256": "b4b04e1f31edb1f06059f10a11ad54afcb38d65ba227f58a6d3f646b2222dffc"
+   "bytes": 1582342,
+   "sha256": "c0a70be7681a7b0e9ff2b44b186d1d6b36936773134327e50577e1331bbe963f"
   },
   "the_choir_inverts_at_midnight": {
    "bytes": 1219655,

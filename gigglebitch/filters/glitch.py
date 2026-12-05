@@ -103,6 +103,34 @@ class JpegCorrupt(Effect):
         except Exception:
             return arr
 
+def _sliding_mean_same_2d(a, w):
+    """uniform-kernel row mean with np.convolve mode="same"
+    semantics: output[i] = mean of line[i+s-w+1 .. i+s],
+    s=(w-1)//2, zero-padded at the edges. computed from float64
+    prefix sums (a sequential scan — numpy's cumsum does not
+    dispatch on SIMD width, so this is bit-identical on every
+    host), one float64 divide per element, cast to float32.
+    replaces np.convolve, whose float32 kernel is vectorized
+    differently under AVX512 vs AVX2: on Dec 5, 2026 the VM moved
+    hosts and one preset (six_psalms_for_broken_halftone) drifted
+    by 6 pixels — convolve disagrees with a sequential float32
+    accumulation on ~40% of elements by up to 2 ulps, and the
+    difference is invisible in truncated pixels until a later
+    layer's int() truncation amplifies it. for w > n this returns
+    n elements (truncated); np.convolve 'same' returns w, which
+    crashed the old assignment — truncation is strictly better,
+    and matches the rust core's sliding sum."""
+    n = a.shape[1]
+    w = max(2, w)
+    s = (w - 1) // 2
+    cs = np.zeros((a.shape[0], n + 1), dtype=np.float64)
+    np.cumsum(a.astype(np.float64), axis=1, out=cs[:, 1:])
+    idx = np.arange(n)
+    lo = np.clip(idx + s - w + 1, 0, n)
+    hi = np.clip(idx + s + 1, 0, n)
+    return ((cs[:, hi] - cs[:, lo]) / w).astype(np.float32)
+
+
 @register(EFFECTS)
 class ChannelSmear(Effect):
     name = "channel_smear"
@@ -120,8 +148,7 @@ class ChannelSmear(Effect):
             ch = ch.T
         w = max(2, self.window)
         if self.mode == "mean":
-            ker = np.ones(w, dtype=np.float32) / np.float32(w)
-            sm = np.apply_along_axis(lambda r: np.convolve(r, ker, mode="same"), 1, ch)
+            sm = _sliding_mean_same_2d(ch, w)
         else:
             sm = ch.copy()
             for k in range(1, w):
