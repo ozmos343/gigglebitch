@@ -69,9 +69,12 @@ from pydantic import BaseModel
 # vendored engine, lives in ./gigglebitch/ — see gigglebitch/VENDORED.md
 from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import registers filters)
 from gigglebitch._rust import (
+    renderer_mode,
     run_pipeline,
     rust_core_available,
     rust_core_enabled,
+    sidecar_available,
+    sidecar_url,
 )
 from gigglebitch.blend import BLENDS as _BLENDS
 from gigglebitch.core import DETECTORS as _DETECTORS
@@ -510,9 +513,10 @@ def require_api_token(request: Request) -> None:
 def health():
     presets = all_presets()
     rust_on = rust_core_enabled()
+    mode = renderer_mode()
     return {
         "status": "ok",
-        "engine": "gigglebitch (rust)" if rust_on else "gigglebitch (python)",
+        "engine": "gigglebitch (rust)" if mode != "python" else "gigglebitch (python)",
         # the rust core is feature-flagged: default python, cutover
         # is oz's call. `available` is whether the compiled
         # extension imports; `enabled` is whether the flag is on
@@ -520,6 +524,19 @@ def health():
         "rust_core": {
             "available": rust_core_available(),
             "enabled": rust_on,
+        },
+        # the renderer dispatch: sidecar when GIGGLE_RENDERER_URL
+        # is set and reachable, in-process rust when the flag is
+        # on, else python. `sidecar.available` is a live probe
+        # (1s timeout); configured-but-down reports available
+        # false and mode falls through to the next engine.
+        "renderer": {
+            "mode": mode,
+            "sidecar": {
+                "configured": bool(sidecar_url()),
+                "url": sidecar_url(),
+                "available": sidecar_available() if sidecar_url() else False,
+            },
         },
         "presets": len(presets),
         "effects": len(_EFFECTS),

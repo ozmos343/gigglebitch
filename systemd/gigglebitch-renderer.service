@@ -1,0 +1,31 @@
+# draft — copy to /etc/systemd/system/gigglebitch-renderer.service on the ec2 box
+# and adjust the paths / user. do not deploy from here.
+# the binary lives at /home/ubuntu/gigglebitch-api/bin/gigglebitch-renderer
+# (shipped from the VM release build; NOT in git — rust/*/target/
+# is gitignored). no EnvironmentFile: the sidecar holds no secrets
+# and reads no .env. it binds 127.0.0.1:18081 only
+# (GIGGLE_RENDERER_PORT overrides, for tests).
+[Unit]
+Description=gigglebitch renderer (standalone rust sidecar)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=ubuntu
+WorkingDirectory=/home/ubuntu/gigglebitch-api
+ExecStart=/home/ubuntu/gigglebitch-api/bin/gigglebitch-renderer
+Restart=always
+RestartSec=5
+# MemoryMax reasoning: the box is 1 GB; the API (~150-200 MB at
+# rest) + the discord bot (~100 MB) + system / Caddy / the
+# harness tunnel need their share. the renderer's own peak target
+# is 60-160 MB (one render at a time: two f32 frames + scratch +
+# one history snapshot). 512 MB is ~3x that peak: a pathological
+# render (4096px, voronoi at 20 cells, a heavy stack) dies alone
+# and restarts instead of OOMing the box and taking the API and
+# the bot down with it.
+MemoryMax=512M
+
+[Install]
+WantedBy=multi-user.target
