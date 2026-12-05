@@ -36,7 +36,6 @@ constructor's signature, always the default black in every preset
 and in the DSL), and the rust ascii canvas is always black.
 """
 
-import base64
 import inspect
 import json
 import logging
@@ -235,24 +234,72 @@ def render_sidecar(pipeline, img):
     RGB image, like render_pipeline. raises SidecarUnavailable
     for fast failures (the caller falls back) and ValueError on a
     timeout (the caller does not fall back — see the module
-    docstring). the steps JSON is the same shape
-    pipeline_to_steps builds for the pyo3 boundary, so the sidecar
-    parses them with the same validation (Step::from_json)."""
+    docstring). the request is multipart: the raw RGB bytes as the
+    "image" part, the width/height/seed/steps as JSON in the "meta"
+    part — no base64, no JSON body (the old transport added a +33%
+    copy and an encode/decode round trip for nothing). the steps
+    JSON is the same shape pipeline_to_steps builds for the pyo3
+    boundary, so the sidecar parses them with the same validation
+    (Step::from_json). the response is requested streamed
+    (?stream=1): the sidecar sends the same raw RGB pixels
+    chunked, and they are read incrementally into one bytearray
+    and then into a Pillow image with frombytes. honest limit:
+    streaming saves no peak memory — Pillow cannot share memory
+    for RGB (frombuffer copies for RGB), so the bytes plus the
+    image are both held either way. the mode is plumbing for a
+    future progressive mode, not a memory win by itself."""
     from PIL import Image
 
     url = sidecar_url()
     rgb = img.convert("RGB")
     w, h = rgb.size
-    payload = {
-        "image_b64": base64.b64encode(rgb.tobytes()).decode("ascii"),
+    meta = {
         "width": w,
         "height": h,
         "steps": pipeline_to_steps(pipeline),
         "seed": int(pipeline.seed),
     }
+    files = {
+        "image": ("image.rgb", rgb.tobytes(), "application/octet-stream"),
+        "meta": (None, json.dumps(meta), "application/json"),
+    }
     try:
         with httpx.Client(timeout=SIDECAR_TIMEOUT_S, trust_env=False) as client:
-            r = client.post(url.rstrip("/") + "/render", json=payload)
+            with client.stream(
+                "POST", url.rstrip("/") + "/render?stream=1", files=files
+            ) as r:
+                if r.status_code == 504:
+                    raise ValueError("sidecar render timed out (over 60s)")
+                if r.status_code != 200:
+                    try:
+                        detail = r.read().decode("utf-8", "replace")[:200]
+                        try:
+                            detail = json.loads(detail).get("error", detail)
+                        except Exception:
+                            pass
+                    except Exception:
+                        detail = f"HTTP {r.status_code}"
+                    if r.status_code == 400:
+                        logger.error(
+                            "sidecar rejected valid steps (%s) — the two step "
+                            "parsers have diverged: %s",
+                            r.status_code,
+                            detail,
+                        )
+                    raise SidecarUnavailable(
+                        f"sidecar render failed ({r.status_code}): {detail}"
+                    )
+                warnings = []
+                raw = r.headers.get("x-giggle-warnings", "")
+                if raw:
+                    try:
+                        warnings = json.loads(raw)
+                    except Exception:
+                        warnings = []
+                _stash_warnings(pipeline, warnings)
+                buf = bytearray()
+                for chunk in r.iter_bytes():
+                    buf.extend(chunk)
     except httpx.ConnectTimeout as e:
         raise SidecarUnavailable(f"sidecar connect timed out: {e}") from e
     except httpx.ConnectError as e:
@@ -264,32 +311,7 @@ def render_sidecar(pipeline, img):
         raise ValueError(f"sidecar render timed out: {e}") from e
     except httpx.HTTPError as e:
         raise SidecarUnavailable(f"sidecar transport error: {e}") from e
-    if r.status_code == 504:
-        raise ValueError("sidecar render timed out (over 60s)")
-    if r.status_code != 200:
-        try:
-            detail = r.json().get("error", r.text[:200])
-        except Exception:
-            detail = r.text[:200]
-        if r.status_code == 400:
-            logger.error(
-                "sidecar rejected valid steps (%s) — the two step "
-                "parsers have diverged: %s",
-                r.status_code,
-                detail,
-            )
-        raise SidecarUnavailable(
-            f"sidecar render failed ({r.status_code}): {detail}"
-        )
-    warnings = []
-    raw = r.headers.get("x-giggle-warnings", "")
-    if raw:
-        try:
-            warnings = json.loads(raw)
-        except Exception:
-            warnings = []
-    _stash_warnings(pipeline, warnings)
-    return Image.frombytes("RGB", (w, h), r.content)
+    return Image.frombytes("RGB", (w, h), buf)
 
 
 def run_pipeline(pipeline, img):
