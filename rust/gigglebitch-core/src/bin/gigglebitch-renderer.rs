@@ -16,12 +16,20 @@
 //!                   "blends":20,"version":"0.1.0",
 //!                   "uptime_secs":12,"renders_completed":3,
 //!                   "renders_failed":0}
-//! POST /render  {"image_b64": "<base64 raw RGB, w*h*3>",
-//!                "width": 1920, "height": 1280,
-//!                "steps": [{"op":"effect","effect":...,"params":{...},
-//!                           "blend":"normal","opacity":1.0,"index":0},
-//!                          {"op":"enter"}, {"op":"exit","blend":...}],
-//!                "seed": 343}
+//! POST /render  multipart/form-data, two parts:
+//!                "image": the raw RGB bytes (w*h*3, no encoding —
+//!                         the request used to carry base64 inside
+//!                         JSON, which added a +33% copy and an
+//!                         encode/decode round trip on both ends for
+//!                         nothing: localhost bandwidth is free and
+//!                         the bytes are the cost, not the size)
+//!                "meta":  JSON {"width": 1920, "height": 1280,
+//!                         "seed": 343,
+//!                         "steps": [{"op":"effect","effect":...,
+//!                                    "params":{...},"blend":"normal",
+//!                                    "opacity":1.0,"index":0},
+//!                                   {"op":"enter"},
+//!                                   {"op":"exit","blend":...}]}
 //!          -> 200, Content-Type: application/octet-stream,
 //!             body is the raw RGB pixels (w*h*3); the caller
 //!             encodes PNG exactly as before (Pillow), so the
@@ -29,6 +37,25 @@
 //!             X-Giggle-Warnings as a JSON array.
 //!             errors: 400 JSON {"error": ...} for a bad request,
 //!             504 JSON {"error": ...} when a render passes 60s.
+//!             a JSON body (the old transport) is a 400 — the
+//!             sidecar speaks exactly one request dialect.
+//!
+//! response modes: buffered is the default — the whole frame goes
+//! out with a Content-Length, exactly as before. streaming is
+//! opt-in with `?stream=1` on /render: the same pixels go out
+//! chunked (Transfer-Encoding: chunked), and the API reads them
+//! incrementally instead of waiting for one content-length body.
+//! the mode only changes how the bytes are moved, never what they
+//! are — same pixels, same hashes. honest limit, verified: it
+//! saves no peak memory today. the engine produces the whole
+//! frame at once, so the sidecar holds the rendered frame either
+//! way; and Pillow cannot share memory for RGB (frombuffer copies
+//! for RGB — only L/RGBX/RGBA/CMYK share), so the API holds the
+//! accumulated bytes plus the image either way. streaming is the
+//! plumbing a future progressive mode would build on, not a
+//! memory win by itself. per-layer progressive output and
+//! interlaced PNG are NOT this — those are separate
+//! frontend/API questions.
 //! ```
 //!
 //! the step JSON is the same shape the python shim builds
@@ -47,7 +74,7 @@
 //!
 //! limits (same as the API, so the sidecar can't be used to bypass
 //! them): image at most 4096x4096, at most 20 steps, body at most
-//! 80 MB (4096x4096x3 raw is ~50 MB, base64 ~67 MB).
+//! 80 MB (4096x4096x3 raw is ~50 MB, plus the small meta part).
 //!
 //! port: 127.0.0.1:18081 by default (`GIGGLE_RENDERER_PORT`
 //! overrides, for tests). the bind is always 127.0.0.1 — the
@@ -58,7 +85,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
 use gigglebitch_core::{render_pixels, Step, BLEND_NAMES, EFFECT_NAMES};
 use tiny_http::{Header, Method, Response, Server};
 
@@ -95,18 +121,145 @@ fn error_response(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> 
     json_response(status, serde_json::json!({"error": msg}).to_string())
 }
 
-fn parse_render(body: &[u8]) -> Result<(Vec<u8>, usize, usize, Vec<Step>, i64), String> {
-    let v: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| format!("bad json: {e}"))?;
-    let d = v.as_object().ok_or("render body must be an object")?;
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+/// the multipart boundary from the request's Content-Type header.
+/// tiny_http ships no multipart parser, so the boundary is read
+/// here and the body is split by hand below (~50 lines); the only
+/// client is our own API, which sends exactly two parts.
+fn render_boundary(request: &tiny_http::Request) -> Result<Vec<u8>, String> {
+    let ct = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("Content-Type"))
+        .map(|h| h.value.as_str())
+        .ok_or("render needs Content-Type: multipart/form-data")?;
+    if !ct.to_ascii_lowercase().starts_with("multipart/form-data") {
+        return Err("render needs Content-Type: multipart/form-data".to_string());
+    }
+    let lower = ct.to_ascii_lowercase();
+    let pos = lower
+        .find("boundary=")
+        .ok_or("multipart Content-Type needs a boundary")?;
+    let mut rest = ct[pos + "boundary=".len()..].trim();
+    if let Some(semi) = rest.find(';') {
+        rest = rest[..semi].trim();
+    }
+    if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+        rest = &rest[1..rest.len() - 1];
+    }
+    if rest.is_empty()
+        || rest.len() > 70
+        || !rest.bytes().all(|b| b > 32 && b < 127)
+    {
+        return Err("multipart boundary is missing or invalid".to_string());
+    }
+    Ok(rest.as_bytes().to_vec())
+}
+
+/// the `name=` of one part's Content-Disposition header.
+fn part_name(headers: &[u8]) -> Result<String, String> {
+    let text = std::str::from_utf8(headers)
+        .map_err(|_| "multipart part headers are not valid UTF-8")?;
+    for line in text.split("\r\n") {
+        if line.to_ascii_lowercase().starts_with("content-disposition:") {
+            let lower = line.to_ascii_lowercase();
+            let pos = lower.find("name=").ok_or("multipart part has no name")?;
+            let mut rest = line[pos + "name=".len()..].trim();
+            if let Some(semi) = rest.find(';') {
+                rest = rest[..semi].trim();
+            }
+            if rest.len() >= 2 && rest.starts_with('"') && rest.ends_with('"') {
+                rest = &rest[1..rest.len() - 1];
+            }
+            if rest.is_empty() {
+                return Err("multipart part has an empty name".to_string());
+            }
+            return Ok(rest.to_string());
+        }
+    }
+    Err("multipart part has no Content-Disposition".to_string())
+}
+
+/// split a multipart body into (name, bytes) parts, in order.
+/// the image part is copied once out of the buffered body; no
+/// other copies are made. a boundary collision inside the image
+/// bytes would corrupt the split — the same property every
+/// multipart parser has; the client generates a random boundary,
+/// so it is not a real risk on localhost.
+fn parse_multipart(body: &[u8], boundary: &[u8]) -> Result<Vec<(String, Vec<u8>)>, String> {
+    let mut delim = Vec::with_capacity(boundary.len() + 2);
+    delim.extend_from_slice(b"--");
+    delim.extend_from_slice(boundary);
+    if !body.starts_with(&delim) {
+        return Err("malformed multipart body (no opening boundary)".to_string());
+    }
+    let mut pos = delim.len();
+    let mut parts = Vec::new();
+    loop {
+        if body.len() >= pos + 2 && &body[pos..pos + 2] == b"--" {
+            // closing delimiter: --boundary--
+            return Ok(parts);
+        }
+        if body.len() < pos + 2 || &body[pos..pos + 2] != b"\r\n" {
+            return Err(
+                "malformed multipart body (expected CRLF after boundary)".to_string(),
+            );
+        }
+        pos += 2;
+        let headers_end = find_subslice(&body[pos..], b"\r\n\r\n")
+            .ok_or("malformed multipart body (part headers never end)")?;
+        let name = part_name(&body[pos..pos + headers_end])?;
+        let data_start = pos + headers_end + 4;
+        let mut end_delim = Vec::with_capacity(delim.len() + 2);
+        end_delim.extend_from_slice(b"\r\n");
+        end_delim.extend_from_slice(&delim);
+        let data_end = find_subslice(&body[data_start..], &end_delim)
+            .ok_or("malformed multipart body (part never ends)")?;
+        if parts.iter().any(|(n, _)| n == &name) {
+            return Err(format!("duplicate multipart part '{name}'"));
+        }
+        parts.push((name, body[data_start..data_start + data_end].to_vec()));
+        // skip the CRLF before the delimiter; land on the delimiter.
+        pos = data_start + data_end + 2;
+    }
+}
+
+fn parse_render(
+    request: &tiny_http::Request,
+    body: &[u8],
+) -> Result<(Vec<u8>, usize, usize, Vec<Step>, i64), String> {
+    let boundary = render_boundary(request)?;
+    let parts = parse_multipart(body, &boundary)?;
+    let mut image: Option<Vec<u8>> = None;
+    let mut meta: Option<serde_json::Value> = None;
+    for (name, data) in parts {
+        match name.as_str() {
+            "image" => image = Some(data),
+            "meta" => {
+                let v: serde_json::Value = serde_json::from_slice(&data)
+                    .map_err(|e| format!("bad meta json: {e}"))?;
+                meta = Some(v);
+            }
+            _ => {} // unknown parts are ignored
+        }
+    }
+    let image = image.ok_or("render needs an 'image' part (raw RGB bytes)")?;
+    let meta = meta.ok_or("render needs a 'meta' part (width, height, seed, steps)")?;
+    let d = meta.as_object().ok_or("meta part must be a JSON object")?;
     let width = d
         .get("width")
         .and_then(|w| w.as_u64())
-        .ok_or("render needs 'width'")? as usize;
+        .ok_or("meta needs 'width'")? as usize;
     let height = d
         .get("height")
         .and_then(|h| h.as_u64())
-        .ok_or("render needs 'height'")? as usize;
+        .ok_or("meta needs 'height'")? as usize;
     if width == 0 || height == 0 || width > MAX_DIM || height > MAX_DIM {
         return Err(format!(
             "width/height must be 1..={MAX_DIM}, got {width}x{height}"
@@ -115,14 +268,7 @@ fn parse_render(body: &[u8]) -> Result<(Vec<u8>, usize, usize, Vec<Step>, i64), 
     let seed = d
         .get("seed")
         .and_then(|s| s.as_i64())
-        .ok_or("render needs 'seed'")?;
-    let image_b64 = d
-        .get("image_b64")
-        .and_then(|s| s.as_str())
-        .ok_or("render needs 'image_b64'")?;
-    let image = base64::engine::general_purpose::STANDARD
-        .decode(image_b64)
-        .map_err(|e| format!("bad base64 image: {e}"))?;
+        .ok_or("meta needs 'seed'")?;
     if image.len() != width * height * 3 {
         return Err(format!(
             "image bytes {} do not match {}x{} RGB (expected {})",
@@ -135,7 +281,7 @@ fn parse_render(body: &[u8]) -> Result<(Vec<u8>, usize, usize, Vec<Step>, i64), 
     let steps_v = d
         .get("steps")
         .and_then(|s| s.as_array())
-        .ok_or("render needs 'steps'")?;
+        .ok_or("meta needs 'steps'")?;
     if steps_v.len() > MAX_STEPS {
         return Err(format!(
             "at most {MAX_STEPS} steps, got {}",
@@ -166,7 +312,7 @@ fn handle_render(
         }
         Ok(_) => {
             let (tx, rx) = mpsc::channel();
-            match parse_render(&body) {
+            match parse_render(&request, &body) {
                 Err(e) => error_response(400, &e),
                 Ok((image, width, height, steps, seed)) => {
                     let job = Job {
@@ -187,8 +333,29 @@ fn handle_render(
                                 counters.completed.fetch_add(1, Ordering::Relaxed);
                                 let warnings_json =
                                     serde_json::to_string(&warnings).unwrap_or_default();
+                                // streaming (?stream=1) sends the same
+                                // pixels chunked; buffered (the
+                                // default) sends them with a
+                                // Content-Length. tiny_http chunks any
+                                // body over its 32 KiB default
+                                // threshold, so buffered mode sets the
+                                // threshold to the max to stay
+                                // content-length, and streaming sets
+                                // it to 0 to force chunked.
+                                let streaming = request
+                                    .url()
+                                    .split('?')
+                                    .nth(1)
+                                    .map_or(false, |q| {
+                                        q.split('&').any(|p| p == "stream=1")
+                                    });
                                 Response::from_data(pixels)
                                     .with_status_code(200)
+                                    .with_chunked_threshold(if streaming {
+                                        0
+                                    } else {
+                                        usize::MAX
+                                    })
                                     .with_header(
                                         Header::from_bytes(
                                             &b"Content-Type"[..],
@@ -281,7 +448,15 @@ fn main() {
     for request in server.incoming_requests() {
         let jobs = jobs_tx.clone();
         let counters = Arc::clone(&counters);
-        std::thread::spawn(move || match (request.method(), request.url()) {
+        // the query string is not part of the route: /render?stream=1
+        // is /render. strip it before matching.
+        let path = request
+            .url()
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .to_string();
+        std::thread::spawn(move || match (request.method(), path.as_str()) {
             (&Method::Get, "/health") => handle_health(request, started, &counters),
             (&Method::Post, "/render") => handle_render(request, &jobs, &counters),
             _ => {
