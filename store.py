@@ -11,9 +11,9 @@ library that lived inside the deploy tree):
     builder/images/  builder/previews/          — ephemeral builder files
     legacy/                        — moved-aside old data/ on first migration
   presets: NO files in the data dir. dsl text lives in sqlite only.
-  the 69 shipped globals are seeded from the read-only
-  data/presets/*.glitch files in the code tree (plus the 8 builtins
-  from gigglebitch.presets), which stay where they are.
+  the 69 shipped globals are seeded from the installed engine
+  package (gigglebitch/shipped_presets/*.glitch, plus the 8 builtins
+  from gigglebitch.presets).
   palettes: character strings in sqlite only (palettes table). the
   16 shipped palettes are seeded as system rows (scope=global,
   owner_id='system', system=1) from the engine's PALETTES dict —
@@ -275,10 +275,25 @@ def seed_globals(conn=None) -> int:
     conn = conn or _connect()
     try:
         shipped = {}
-        preset_dir = BASE_DIR / "data" / "presets"
-        if preset_dir.exists():
-            for f in sorted(preset_dir.glob("*.glitch")):
-                shipped[f.stem] = (f.read_text(encoding="utf-8"), "file")
+        # the 69 shipped .glitch files live in the installed engine
+        # package (gigglebitch/shipped_presets/); a repo-root
+        # data/presets/ checkout is the legacy fallback.
+        preset_files = []
+        try:
+            import importlib.resources as _res
+            pkg_dir = _res.files("gigglebitch") / "shipped_presets"
+            if pkg_dir.is_dir():
+                preset_files = sorted(pkg_dir.glob("*.glitch"))
+        except Exception:
+            preset_files = []
+        if not preset_files:
+            preset_dir = BASE_DIR / "data" / "presets"
+            if preset_dir.exists():
+                preset_files = sorted(preset_dir.glob("*.glitch"))
+        for f in preset_files:
+            # f is a Traversable (a Path for a plain install): name +
+            # read_text are the portable interface, not Path methods.
+            shipped[f.name[:-len(".glitch")]] = (f.read_text(encoding="utf-8"), "file")
         try:
             from gigglebitch.presets import PRESETS
 

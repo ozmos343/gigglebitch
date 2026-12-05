@@ -77,6 +77,10 @@ def main():
         r = c.post("/dsl/validate", json={"dsl": "layer scanline bands 12 fade normal\n", "seed": 343})
         check("health: unauthenticated /dsl/validate is public",
               r.status_code == 200 and r.json().get("valid") is True, r.text[:200])
+        r = c.get("/dsl/cheat-sheet")
+        check("GET /dsl/cheat-sheet is public markdown, the full sheet",
+              r.status_code == 200 and "text/markdown" in r.headers.get("content-type", "")
+              and "## fades" in r.text and len(r.text) > 10000, r.text[:200])
         r = c.post("/render", data={"preset": "vhs_ghost", "seed": 343},
                    files={"image": ("demo-tower.webp", demo, "image/webp")})
         check("health: unauthenticated ephemeral render is public",

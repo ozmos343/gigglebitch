@@ -45,7 +45,23 @@ from store import BUILDER_DIR as _DATA_BUILDER_DIR
 from store import DATA_DIR
 
 BASE_DIR = Path(__file__).resolve().parent
-REGISTRY_PATH = BASE_DIR / "primitives.json"
+
+
+def _registry_path() -> Path:
+    """primitives.json lives in the installed gigglebitch package
+    (package data); a repo-root primitives.json next to this file is
+    the legacy fallback for a pre-split checkout."""
+    try:
+        import importlib.resources as _res
+        path = _res.files("gigglebitch") / "primitives.json"
+        if path.is_file():
+            return Path(str(path))
+    except Exception:
+        pass
+    return BASE_DIR / "primitives.json"
+
+
+REGISTRY_PATH = _registry_path()
 SESSION_DIR = _DATA_BUILDER_DIR
 SESSION_INDEX = SESSION_DIR / "sessions.json"
 SESSION_IMAGES = SESSION_DIR / "images"

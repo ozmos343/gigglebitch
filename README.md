@@ -12,10 +12,10 @@ oz confirmed no preexisting art he knows of was made with the js
 engine, so switching dialects is fine.
 
 rust core (Dec 5, 2026): the engine core is also implemented in
-rust (`rust/gigglebitch-core/`, pyo3, design in
-`specs/rust-engine-core-design.md`), behind the flag
-`GIGGLE_RUST_CORE=1`. default is still the python engine —
-cutover is oz's call. the rust core adds 8 glitché-parity effects
+rust (the gigglebitch-core repo, `rust/gigglebitch-core/`, pyo3,
+design in `specs/rust-engine-core-design.md`), live via the flag
+`GIGGLE_RUST_CORE=1`. python remains the default when the flag is
+unset. the rust core adds 8 glitché-parity effects
 (`grayscale`, `pixelate`, `rotate`, `mirror`, `lcd`, `polygon`,
 `noise`, `scan`) that render only with the flag on; on the python
 path they raise a clean rust-only error. `/health` reports the
@@ -23,7 +23,8 @@ live engine string and a `rust_core` dict (`available`, `enabled`).
 29 effects, 20 blends, 77 presets.
 
 standalone renderer (Dec 5, 2026): the same rust core served as
-its own process (`rust/gigglebitch-core/src/bin/gigglebitch-renderer.rs`,
+its own process (gigglebitch-core repo,
+`rust/gigglebitch-core/src/bin/gigglebitch-renderer.rs`,
 `systemd/gigglebitch-renderer.service`, 127.0.0.1:18081) so the
 python API's ~150 MB baseline no longer sits inside the render
 peak. opt-in via `GIGGLE_RENDERER_URL=http://127.0.0.1:18081`
@@ -38,11 +39,16 @@ systemd unit so a pathological render dies alone.
 
 ## what is here
 
-- `server.py` — fastapi api wrapping the vendored gigglebitch engine
-- `bot.py` — discord.py bot, slash commands `/glitch`, `/library …`, `/preset …`, thin client for the api
+- `server.py` — fastapi api wrapping the installed gigglebitch engine
+  (the `gigglebitch` package, from the gigglebitch-core repo —
+  see `requirements.txt`)
+- `cli.py` — the gigglebitch cli, a thin client over the api
+  (like the discord bot, which lives in its own repo,
+  gigglebitch-bot)
 - `store.py` — sqlite storage: library + presets + palettes metadata in `$GIGGLE_DATA_DIR/giggle.db`, image blobs content-addressed under `$GIGGLE_DATA_DIR/blobs/`
-- `gigglebitch/` — vendored engine, copied from `~/workspace/glitch-engine/source/` on 2026-12-04 (see `gigglebitch/VENDORED.md`)
-- `data/presets/` — the 69 shipped `.glitch` files (read-only seed source for the global preset layer)
+- the 69 shipped `.glitch` files live in the engine package
+  (`gigglebitch/shipped_presets/`) — the read-only seed source for
+  the global preset layer, via `store.seed_globals`
 - `data/presets-user/`, `data/presets/user/`, `data/presets/server/`, `data/library/` — LEGACY file layout, migration sources only. live data is NOT here anymore (see "storage" below)
 - `legacy-js-engine/` — retained js renderer + note
 - `systemd/` — draft units for the ec2 box (not deployed)
@@ -192,7 +198,7 @@ shipped name is a 409, and deleting one is a 400.
 
 ## the cli is a client of the api (2026-12-05)
 
-the api is the cli: `gigglebitch/cli.py` (`python -m gigglebitch.cli run`)
+the api is the cli: `cli.py` (`python cli.py run`)
 is a thin client over the api, exactly like the discord bot. it
 never renders through the engine directly — it posts to
 `POST /render` and the api resolves presets/palettes and runs the
@@ -390,7 +396,9 @@ $GIGGLE_DATA_DIR/
 ```
 
 - **library:** metadata in sqlite (`library` table: scope, owner, id, guild, source, preset, dsl, seed, slug, shared_by, created_at, dimensions, bytes, blob id, share mode, ref source). png bytes live in `blobs/`, one blob per content hash; a blob file is deleted only when its refcount hits zero (last referencing row gone). reference shares point at the *same* blob as the personal entry; copy shares get their *own* blob id (same bytes, separate blob). the human-readable id/lineage (`tower/vhs_ghost`) is the addressing; blobs are internal.
-- **presets:** dsl text in sqlite only (`presets` table) — no preset files in the data dir. the 69 shipped `.glitch` files in `data/presets/` are the read-only seed source for the global layer, refreshed on startup (idempotent).
+- **presets:** dsl text in sqlite only (`presets` table) — no preset files in the data dir. the 69 shipped `.glitch` files in the installed engine package
+(`gigglebitch/shipped_presets/`) are the read-only seed source for
+the global layer, refreshed on startup (idempotent).
 - **palettes:** character strings in sqlite only (`palettes` table: scope, owner_id, name, chars, shared_by, system) — no palette files anywhere. the 16 shipped palettes are seeded as system rows (`scope=global`, `owner_id='system'`, `system=1`) from the engine (`gigglebitch/filters/ascii.py` `PALETTES`), which is only the seed source — the table is the global layer.
 - **migration:** on first start, legacy files are imported if found — in `$GIGGLE_DATA_DIR/legacy/` first, then `<code>/data/` — library `index.json` + pngs, `presets-user/*.glitch`, `presets/user/<uid>/*.glitch`, `presets/server/<gid>/*.glitch`, builder sessions. ids, lineage, owner, and scope are preserved; legacy files are left alone, never deleted; re-running imports nothing twice. `/health` reports the last migration.
 - **deploy rule — the one that matters:** deploys rsync the code tree and **exclude the data dir entirely, never `--delete` on it**. the deploy command is `rsync -a --exclude=.venv --exclude=__pycache__ --exclude=.env --exclude=data-local --exclude=data/library --exclude=data/presets-user --exclude=data/presets/user --exclude=data/presets/server --exclude=data/builder <src>/ <dst>/` — no `--delete` at all. live data is never in the rsync source, so a deploy cannot wipe it, even with `--delete` (verified by `test_storage.py`, which runs the old wipe-y command and asserts the entries survive).
@@ -501,7 +509,9 @@ file /tmp/glitched.png   # PNG image data, 1920 x 1280
 .venv/bin/python test_storage.py   # sqlite migration + deploy-survival simulation, isolated data dir
 .venv/bin/python test_palettes.py  # custom palettes: store-backed system seed, no PALETTES mutation, share/precedence/builder turns, isolated data dir
 .venv/bin/python test_cli.py       # cli as api client: --api-url / env, custom palette via api, --no-local-api, local-instance fallback, isolated data dir
-.venv/bin/python test_effects.py   # blur / edges / invert: known vectors, direction, determinism, registry + parser, cel-shading stack at 1200px + full res, isolated data dir
+.venv/bin/python test_api_effects.py   # api half of the effects checks (engine half in gigglebitch-core/test_effects.py): blur/edges/invert renders, cel-shading stack, isolated data dir
+.venv/bin/python test_api_blends.py     # api half of the blend checks (engine half in gigglebitch-core/test_blends.py)
+.venv/bin/python test_api_ascii_features.py  # api half of the ascii jitter + set-palette checks
 ```
 
 verified 2026-12-04, all checks passed (see below for the exact run).
@@ -574,7 +584,7 @@ the bot was verified to compile and to refuse to start without a
 token. it was **not** verified live against discord — that needs a
 real token and an invited bot, which are still missing (see below).
 
-note: `bot.py` and `test_api.py` both use `httpx(..., trust_env=False)`.
+note: `cli.py`, `bot.py` (gigglebitch-bot repo) and `test_api.py` all use `httpx(..., trust_env=False)`.
 localhost api calls must not go via any http proxy from the
 environment — in this vm httpx chokes parsing the sandbox proxy
 vars, and on any box a proxy would send local traffic out anyway.

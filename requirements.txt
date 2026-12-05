@@ -1,5 +1,7 @@
 # gigglebitch api + discord bot — pinned
 # python 3.12, ubuntu 24.04
+# the engine is the installed gigglebitch package (gigglebitch-core
+# repo) — tag v0.1.0 there and pin to @v0.1.0 once the repos exist.
 fastapi==0.115.6
 uvicorn[standard]==0.34.0
 python-multipart==0.0.20
@@ -8,3 +10,4 @@ numpy==2.2.2
 discord.py==2.5.2
 httpx==0.28.1
 click==8.1.8
+gigglebitch @ git+https://github.com/ozmos343/gigglebitch-core.git@main

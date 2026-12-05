@@ -40,8 +40,9 @@ sqlite-backed 2026-12-05 — see store.py):
 scoped presets (added 2026-12-04, sqlite-backed 2026-12-05):
   three layers, resolution user > server > global (shipped). all
   presets — user, server, and the shipped globals — live in sqlite
-  ($GIGGLE_DATA_DIR/giggle.db); the 69 shipped .glitch files in
-  data/presets/ are the read-only seed source for the global layer.
+  ($GIGGLE_DATA_DIR/giggle.db); the 69 shipped .glitch files in the
+  installed engine package (gigglebitch/shipped_presets/) are the
+  read-only seed source for the global layer.
   the old flat data/presets-user/ is the legacy unscoped user layer,
   migrated into sqlite on first start. a scoped preset may shadow a
   global name — that is the point of user > server > global.
@@ -62,11 +63,12 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, Response, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
 from PIL import Image
 from pydantic import BaseModel
 
-# vendored engine, lives in ./gigglebitch/ — see gigglebitch/VENDORED.md
+# the engine is an installed package (gigglebitch, from the
+# gigglebitch-core repo) — no longer a vendored ./gigglebitch/ tree.
 from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import registers filters)
 from gigglebitch._rust import (
     SidecarUnavailable,
@@ -107,7 +109,11 @@ from builder import (
 )
 
 BASE_DIR = Path(__file__).resolve().parent
-PRESET_DIR = BASE_DIR / "data" / "presets"          # 69 shipped .glitch files (read-only seed source)
+# dead code, kept for reference: the shipped .glitch files used to
+# live in data/presets/ here; they now ship in the installed engine
+# package (gigglebitch/shipped_presets/) and store.seed_globals reads
+# them from there. nothing calls this.
+PRESET_DIR = BASE_DIR / "data" / "presets"
 # live data lives in store.py, under GIGGLE_DATA_DIR (outside the
 # deploy tree). the old data/library + data/presets-user paths below
 # are legacy migration sources only — nothing live reads them.
@@ -519,8 +525,9 @@ def health():
     return {
         "status": "ok",
         "engine": "gigglebitch (rust)" if mode != "python" else "gigglebitch (python)",
-        # the rust core is feature-flagged: default python, cutover
-        # is oz's call. `available` is whether the compiled
+        # the rust core is live via GIGGLE_RUST_CORE=1 and the sidecar
+        # via GIGGLE_RENDERER_URL; python remains the default when
+        # neither flag is set. `available` is whether the compiled
         # extension imports; `enabled` is whether the flag is on
         # right now (GIGGLE_RUST_CORE=1).
         "rust_core": {
@@ -586,6 +593,7 @@ def root():
             "POST /palettes/{name}/share (json: user_id, guild_id)",
             "GET /effects",
             "POST /dsl/validate (json: dsl, seed?, user_id?, guild_id?) — compile + 128px dry-run, no image in/out; returns valid, layers, errors (dsl:line:col), warnings, normalized",
+            "GET /dsl/cheat-sheet — the full dsl cheat sheet as markdown (what the discord bot sends for /dsl)",
             "POST /render (multipart: image | image_id, preset | dsl | dsl_file, seed, id, slug, save, user_id, guild_id) — ephemeral by default; stores only if id / slug / save=true is given",
             "POST /library (multipart: image, user_id, guild_id?, id?, scope=user|server) — store an image directly, no render; scope=server uploads straight into the guild's library, no personal entry",
             "GET /library?scope=user|server|all&owner_id=&guild_id=",
@@ -694,6 +702,19 @@ def validate_dsl_endpoint(body: ValidateDslRequest):
     return {"valid": True, "layers": layers, "errors": [],
             "warnings": getattr(pipeline, "warnings", []) or [],
             "normalized": serialize_document(model_layers, model_defs)}
+
+
+@app.get("/dsl/cheat-sheet")
+def dsl_cheat_sheet():
+    """the full dsl cheat sheet as markdown — what the discord bot
+    sends for /dsl with no query. the sheet is generated from the
+    same registry the bot answers from, so the two cannot drift.
+    public, like the other reads — no token needed."""
+    sheet = BASE_DIR / "DSL-CHEAT-SHEET.md"
+    if not sheet.exists():
+        raise HTTPException(status_code=404, detail="cheat sheet not found")
+    return PlainTextResponse(sheet.read_text(encoding="utf-8"),
+                             media_type="text/markdown")
 
 
 class SavePresetRequest(BaseModel):
