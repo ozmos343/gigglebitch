@@ -1,0 +1,4 @@
+layer scanline bands 8..16 fade normal
+layer chroma_drift buckets 4..8 drift 0.2..0.4 fade screen 0.5
+layer noise amount 0.05..0.15 fade overlay 0.4
+layer sine_warp amp 0.01..0.03 fade normal

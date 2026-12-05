@@ -1,0 +1,23 @@
+[package]
+name = "gigglebitch-core"
+version = "0.1.0"
+edition = "2021"
+description = "rust engine core for gigglebitch — the memory-intensive pixel loop, with pyo3 bindings"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "gigglebitch_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+rand = "0.9"
+rand_chacha = "0.9"
+rand_distr = "0.5"
+xxhash-rust = { version = "0.8", features = ["xxh64"] }
+fontdue = "0.9"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
