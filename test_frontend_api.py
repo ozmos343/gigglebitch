@@ -1,7 +1,11 @@
 """prove the web frontend's api calls match the api's contract.
 
 usage:  .venv/bin/python test_frontend_api.py [base_url] [demo_image]
-defaults: http://127.0.0.1:8000, ~/workspace/vercel-apps/gigglebitch/assets/demo-tower.webp
+defaults: http://127.0.0.1:8000, assets/demo-tower.webp (in this repo).
+the frontend lives in the separate gigglebitch-web repo: set
+GIGGLE_FRONTEND_PATH to its index.html, or check gigglebitch-web out
+next to this repo. without it the static checks are skipped and only
+the live api checks run.
 
 checks:
   static (no server needed):
@@ -25,6 +29,7 @@ exit 0 on all pass, 1 on any failure. prints one line per check.
 
 import io
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -33,10 +38,10 @@ import httpx
 from PIL import Image
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
-DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else (
-    Path.home() / "workspace/vercel-apps/gigglebitch/assets/demo-tower.webp"
-)
-FRONTEND = Path.home() / "workspace/vercel-apps/gigglebitch/index.html"
+HERE = Path(__file__).resolve().parent
+DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "assets" / "demo-tower.webp"
+FRONTEND = Path(os.environ.get("GIGGLE_FRONTEND_PATH", "") or
+                HERE.parent / "gigglebitch-web" / "index.html")
 
 passed = 0
 failed = []
@@ -53,56 +58,61 @@ def check(name, ok, extra=""):
 
 
 # ---------- static: the frontend file ----------
-html = FRONTEND.read_text()
+# the frontend lives in gigglebitch-web, not here: skip when absent.
+inline = None
+if FRONTEND.exists():
+    html = FRONTEND.read_text()
 
-check("frontend posts renders to /render (preview)",
-      'fetch(API_BASE + "/render", { method: "POST", body: fd })' in html)
-check("frontend render sends image + dsl + seed",
-      all(s in html for s in ('fd.append("image",', 'fd.append("dsl",',
-                              'fd.append("seed",')))
-check("frontend lists presets from GET /presets",
-      'apiGet("/presets")' in html)
-check("frontend reads registry from GET /builder/primitives",
-      'apiGet("/builder/primitives")' in html)
-check("frontend api base defaults to the https api host",
-      'return "https://api.casuconsulto.click";' in html)
-check("frontend api base is configurable (?api= / window override)",
-      all(s in html for s in ('get("api")', "window.GIGGLE_API_URL")))
-check("frontend holds no api token",
-      "GIGGLE_API_TOKEN" not in html and "Authorization" not in html
-      and "Bearer" not in html)
-check("no local js engine in the render path",
-      all(s not in html for s in ("runPipeline(", "EFFECTS[", "BLEND_FNS",
-                                  "blendInto(", "imgFromImageData")))
-check("drag & drop: image zone on the stage",
-      'id="imageDropZone"' in html
-      and 'setupDropZone($("imageDropZone")' in html)
-check("drag & drop: .glitch zone on the preset panel",
-      'id="presetDropZone"' in html
-      and 'setupDropZone($("presetDropZone")' in html)
-check("drag & drop: page-wide fallback routes by file type",
-      'window.addEventListener("drop"' in html)
+    check("frontend posts renders to /render (preview)",
+          'fetch(API_BASE + "/render", { method: "POST", body: fd })' in html)
+    check("frontend render sends image + dsl + seed",
+          all(s in html for s in ('fd.append("image",', 'fd.append("dsl",',
+                                  'fd.append("seed",')))
+    check("frontend lists presets from GET /presets",
+          'apiGet("/presets")' in html)
+    check("frontend reads registry from GET /builder/primitives",
+          'apiGet("/builder/primitives")' in html)
+    check("frontend api base defaults to the https api host",
+          'return "https://api.casuconsulto.click";' in html)
+    check("frontend api base is configurable (?api= / window override)",
+          all(s in html for s in ('get("api")', "window.GIGGLE_API_URL")))
+    check("frontend holds no api token",
+          "GIGGLE_API_TOKEN" not in html and "Authorization" not in html
+          and "Bearer" not in html)
+    check("no local js engine in the render path",
+          all(s not in html for s in ("runPipeline(", "EFFECTS[", "BLEND_FNS",
+                                      "blendInto(", "imgFromImageData")))
+    check("drag & drop: image zone on the stage",
+          'id="imageDropZone"' in html
+          and 'setupDropZone($("imageDropZone")' in html)
+    check("drag & drop: .glitch zone on the preset panel",
+          'id="presetDropZone"' in html
+          and 'setupDropZone($("presetDropZone")' in html)
+    check("drag & drop: page-wide fallback routes by file type",
+          'window.addEventListener("drop"' in html)
 
-# bundled presets out of the frontend, for the live comparison
-m = re.search(r"const BUILTIN_PRESETS = (\{.*?\n\});", html, re.S)
-if not m:
-    start = html.index("const BUILTIN_PRESETS = ")
-    i = html.index("{", start)
-    depth = 0
-    j = i
-    while True:
-        c = html[j]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                break
-        j += 1
-    inline = json.loads(html[i:j + 1])
+    # bundled presets out of the frontend, for the live comparison
+    m = re.search(r"const BUILTIN_PRESETS = (\{.*?\n\});", html, re.S)
+    if not m:
+        start = html.index("const BUILTIN_PRESETS = ")
+        i = html.index("{", start)
+        depth = 0
+        j = i
+        while True:
+            c = html[j]
+            if c == "{":
+                depth += 1
+            elif c == "}":
+                depth -= 1
+                if depth == 0:
+                    break
+            j += 1
+        inline = json.loads(html[i:j + 1])
+    else:
+        inline = json.loads(m.group(1))
+    check("frontend bundles 77 presets", len(inline) == 77, f"got {len(inline)}")
 else:
-    inline = json.loads(m.group(1))
-check("frontend bundles 77 presets", len(inline) == 77, f"got {len(inline)}")
+    print("skip static frontend checks (no frontend file — set GIGGLE_FRONTEND_PATH)")
 
 # ---------- live: the api, no token ----------
 client = httpx.Client(base_url=BASE, timeout=120.0, trust_env=False)
@@ -112,10 +122,10 @@ try:
     check("GET /presets returns 77", r.status_code == 200 and len(presets) == 77,
           f"got {len(presets)}")
     check("api preset names match the frontend bundle",
-          set(presets) == set(inline),
-          f"missing={sorted(set(inline) - set(presets))[:3]} "
-          f"extra={sorted(set(presets) - set(inline))[:3]}")
-    diff = [n for n in inline
+          inline is None or set(presets) == set(inline),
+          f"missing={sorted(set(inline or {}) - set(presets))[:3]} "
+          f"extra={sorted(set(presets) - set(inline or {}))[:3]}")
+    diff = [n for n in (inline or {})
             if n in presets and inline[n] != presets[n].get("dsl", "")]
     check("api preset dsl matches the frontend bundle", not diff,
           f"differing={diff[:3]}")

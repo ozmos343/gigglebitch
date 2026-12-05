@@ -1,7 +1,7 @@
 """verify the gigglebitch api against a running server.
 
 usage:  .venv/bin/python test_api.py [base_url] [demo_image]
-defaults: http://127.0.0.1:8000, ~/workspace/vercel-apps/gigglebitch/assets/demo-tower.webp
+defaults: http://127.0.0.1:8000, assets/demo-tower.webp (in this repo)
 
 checks:
   - /health ok, 77 presets (69 file + 8 builtin), 29 effects
@@ -27,7 +27,8 @@ import httpx
 from PIL import Image
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
-DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / "workspace/vercel-apps/gigglebitch/assets/demo-tower.webp"
+HERE = Path(__file__).resolve().parent
+DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "assets" / "demo-tower.webp"
 
 failures = []
 

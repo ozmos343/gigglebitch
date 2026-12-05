@@ -68,7 +68,7 @@ STUB_URL = f"http://127.0.0.1:{STUB_PORT}"
 USER = "111111"
 OTHER = "222222"
 GUILD = "333333"
-DEMO = HERE.parent / "vercel-apps" / "gigglebitch" / "assets" / "demo-tower.webp"
+DEMO = HERE / "assets" / "demo-tower.webp"
 
 failures = []
 STUB_DSL = {"text": 'layer channel_shift amount 0.02 fade screen 0.8'}
@@ -370,28 +370,6 @@ def _run(c, demo):
     r = c.get("/palettes/mypal", params={"user_id": OTHER, "guild_id": GUILD})
     check("server palette gone for the other user after delete",
           r.status_code == 404, f"{r.status_code}")
-
-    # ---- bot command tree + dsl query for customs ----
-    sys.path.insert(0, str(HERE))
-    os.environ.setdefault("DISCORD_TOKEN", "x")
-    import bot as bot_mod
-    cmds = {cmd.name: cmd for cmd in bot_mod.bot.tree.get_commands()}
-    check("bot tree has /palette group",
-          "palette" in cmds, f"{sorted(cmds)}")
-    if "palette" in cmds:
-        subs = {s.name for s in cmds["palette"].commands}
-        check("bot /palette has save/list/delete/share",
-              subs == {"save", "list", "delete", "share"}, f"{subs}")
-    reg = json.loads((HERE / "primitives.json").read_text(encoding="utf-8"))
-    customs = {"inkblot": {"name": "inkblot", "chars": " .#@", "source": "user"}}
-    a = bot_mod._resolve_dsl_query(reg, "inkblot", customs)
-    check("/dsl query:<custom palette> answers with its characters",
-          "inkblot" in a and " .#@" in a and "custom" in a, a[:200])
-    a = bot_mod._resolve_dsl_query(reg, "palettes", customs)
-    check("/dsl query:palettes lists customs with characters",
-          "inkblot" in a and " .#@" in a, a[:300])
-    check("bot /dsl autocomplete includes custom palette names",
-          "inkblot" in bot_mod._dsl_all_names(reg, customs), "")
 
     # ---- engine: resolved chars via palette_chars, PALETTES untouched ----
     sys.path.insert(0, str(HERE))

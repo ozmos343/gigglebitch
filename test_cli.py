@@ -2,7 +2,7 @@
 
 self-contained: starts its own api server on port 8005 with an
 isolated GIGGLE_DATA_DIR (no token, no harness), then runs the cli
-as a subprocess (`python -m gigglebitch.cli run ...`).
+as a subprocess (`python cli.py run ...`).
 
 checks:
   - --api-url <test server> --preset vhs_ghost -> exit 0, valid png
@@ -39,7 +39,7 @@ from PIL import Image
 HERE = Path(__file__).resolve().parent
 PORT = 8005
 BASE = f"http://127.0.0.1:{PORT}"
-DEMO = HERE.parent / "vercel-apps" / "gigglebitch" / "assets" / "demo-tower.webp"
+DEMO = HERE / "assets" / "demo-tower.webp"
 
 failures = []
 
@@ -78,7 +78,7 @@ def run_cli(args, env_extra=None, timeout=180):
     if env_extra:
         env.update(env_extra)
     out = subprocess.run(
-        [sys.executable, "-m", "gigglebitch.cli"] + args,
+        [sys.executable, "cli.py"] + args,
         cwd=str(HERE), env=env, capture_output=True, text=True, timeout=timeout,
     )
     return out
@@ -186,7 +186,7 @@ def _run(tmp, demo):
           r.returncode != 0 and "nope123" in (r.stdout + r.stderr),
           f"rc={r.returncode} {r.stdout[-200:]} {r.stderr[-200:]}")
 
-    src = (HERE / "gigglebitch" / "cli.py").read_text(encoding="utf-8")
+    src = (HERE / "cli.py").read_text(encoding="utf-8")
     check("cli never renders through the engine directly (no compile_dsl/pipeline.run/engine import)",
           "compile_dsl" not in src and "pipeline.run" not in src
           and "from gigglebitch.dsl" not in src and "from gigglebitch.filters" not in src

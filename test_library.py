@@ -1,7 +1,7 @@
 """verify the gigglebitch image library + scoped presets against a running api.
 
 usage:  .venv/bin/python test_library.py [base_url] [demo_image]
-defaults: http://127.0.0.1:8000, ~/workspace/vercel-apps/gigglebitch/assets/demo-tower.webp
+defaults: http://127.0.0.1:8000, assets/demo-tower.webp (in this repo)
 
 checks (test user 111111, other user 222222, guild 333333 — all cleaned up):
   - fresh upload with custom id stores original + output as tower/vhs_ghost
@@ -34,7 +34,7 @@ import httpx
 from PIL import Image
 
 BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
-DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else Path.home() / "workspace/vercel-apps/gigglebitch/assets/demo-tower.webp"
+DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "assets" / "demo-tower.webp"
 HERE = Path(__file__).resolve().parent
 
 USER = "111111"

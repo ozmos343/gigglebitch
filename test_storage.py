@@ -46,7 +46,7 @@ USER = "111111"
 OTHER = "222222"
 GUILD = "333333"
 DSL = 'layer channel_shift amount 0.03 fade screen 0.8\nlayer scanline bands 10 fade normal'
-DEMO = Path.home() / "workspace/vercel-apps/gigglebitch/assets/demo-tower.webp"
+DEMO = HERE / "assets" / "demo-tower.webp"
 
 failures = []
 

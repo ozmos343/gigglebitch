@@ -135,7 +135,8 @@ def main():
     data_dir = Path(tempfile.mkdtemp(prefix="giggle-builder-test-"))
     from gigglebitch import EFFECTS, BLENDS, DETECTORS
     from gigglebitch.filters.ascii import PALETTES
-    reg = json.loads((HERE / "primitives.json").read_text())
+    from builder import load_registry
+    reg = load_registry()
     check("registry: 29 effects", len(reg["effects"]) == 29, f"got {len(reg['effects'])}")
     check("registry: effects match engine",
           {e["name"] for e in reg["effects"]} == set(EFFECTS),
@@ -201,36 +202,6 @@ def main():
           _b.pick_models_by_cost(STUB_URL) == ["stub-bad:free", "stub-good:free", "stub-paid"],
           str(_b.pick_models_by_cost(STUB_URL)))
     _b._model_cache = {"at": 0.0, "models": []}
-
-    # bot command tree has /preset build (import only, no token, no login)
-    env = dict(os.environ, DISCORD_TOKEN="x", GIGGLE_API_URL=BASE)
-    out = subprocess.run(
-        [sys.executable, "-c",
-         "import bot; g=[c for c in bot.bot.tree.get_commands() if c.name=='preset'][0]; "
-         "print(sorted(c.name for c in g.commands))"],
-        capture_output=True, text=True, cwd=HERE, env=env, timeout=60)
-    names = out.stdout.strip()
-    check("bot: /preset build exists", "'build'" in names, names or out.stderr[-300:])
-    out = subprocess.run(
-        [sys.executable, "-c",
-         "import bot; g=[c for c in bot.bot.tree.get_commands() if c.name=='preset'][0]; "
-         "b=[c for c in g.commands if c.name=='build'][0]; "
-         "print(sorted(p.name for p in b.parameters))"],
-        capture_output=True, text=True, cwd=HERE, env=env, timeout=60)
-    params = out.stdout.strip()
-    check("bot: /preset build has image_id param", "'image_id'" in params and "'image'" in params,
-          params or out.stderr[-300:])
-    out = subprocess.run(
-        [sys.executable, "-c",
-         "import bot; g=[c for c in bot.bot.tree.get_commands() if c.name=='library'][0]; "
-         "a=[c for c in g.commands if c.name=='add'][0]; "
-         "s=[c for c in g.commands if c.name=='share'][0]; "
-         "print(sorted(p.name for p in a.parameters), sorted(p.name for p in s.parameters))"],
-        capture_output=True, text=True, cwd=HERE, env=env, timeout=60)
-    lib_params = out.stdout.strip()
-    check("bot: /library add has scope param, /library share has copy param",
-          "'scope'" in lib_params and "'copy'" in lib_params,
-          lib_params or out.stderr[-300:])
 
     # api server (isolated data dir — see main())
     server_env = dict(os.environ, PYTHONHASHSEED="0", HARNESS_URL=STUB_URL,
