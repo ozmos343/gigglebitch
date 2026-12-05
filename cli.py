@@ -60,7 +60,10 @@ def _free_port() -> int:
 def _start_local_api():
     """spawn a local api instance for this render. returns
     (base_url, proc). the caller shuts it down afterwards."""
-    project_root = Path(__file__).resolve().parent.parent
+    # cli.py sits next to server.py at the api repo root (it used to
+    # live in gigglebitch/cli.py, one level down, when parent.parent
+    # was right — the split moved it up, so the root is parent now).
+    project_root = Path(__file__).resolve().parent
     port = _free_port()
     LOCAL_DATA_DIR.mkdir(parents=True, exist_ok=True)
     env = dict(os.environ)
