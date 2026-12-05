@@ -40,6 +40,34 @@
 //!             a JSON body (the old transport) is a 400 — the
 //!             sidecar speaks exactly one request dialect.
 //!
+//! POST /preview  the same multipart request as /render, and the
+//!             same render — but streamed per layer for the web
+//!             IDE's live preview. the response is
+//!             multipart/x-mixed-replace: one part per layer,
+//!             Content-Type: image/jpeg, a ~400px-wide JPEG of the
+//!             accumulator after that layer (the render hook hands
+//!             the frame over; the hook downscales with CatmullRom
+//!             and encodes at quality 92 with the core's existing
+//!             jpeg encoder — downscale + encode live in rust so
+//!             no full-res frame ever crosses to python), then a
+//!             final part, Content-Type: application/octet-stream,
+//!             the full-res raw RGB pixels — the API turns those
+//!             into the PNG with Pillow, exactly like /render, so
+//!             the final part is byte-identical to the buffered
+//!             render. one frame per fx op plus one per block-exit
+//!             op (enter ops change nothing, so they emit nothing);
+//!             max 20 steps means max 20 frames. the parts stream
+//!             as the layers land: the worker sends each framed
+//!             part over a channel and the request thread reads
+//!             them through a channel-backed reader with a 60s
+//!             deadline, so a stalled render aborts the stream
+//!             instead of hanging it. a render that fails mid-way
+//!             ends the stream early with no final part — the API
+//!             treats that as a failed preview. warnings do not
+//!             ride on /preview: they are only known when the
+//!             render finishes, after the headers (and the first
+//!             frames) have already gone out.
+//!
 //! response modes: buffered is the default — the whole frame goes
 //! out with a Content-Length, exactly as before. streaming is
 //! opt-in with `?stream=1` on /render: the same pixels go out
@@ -80,12 +108,16 @@
 //! overrides, for tests). the bind is always 127.0.0.1 — the
 //! sidecar never listens on a public interface.
 
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
 
-use gigglebitch_core::{render_pixels, Step, BLEND_NAMES, EFFECT_NAMES};
+use gigglebitch_core::{
+    jpeg_encode, render_pixels, render_pixels_with_preview, resize_rgb, Frame, Step,
+    BLEND_NAMES, EFFECT_NAMES,
+};
+use rand::Rng;
 use tiny_http::{Header, Method, Response, Server};
 
 const DEFAULT_PORT: u16 = 18081;
@@ -93,19 +125,37 @@ const RENDER_TIMEOUT: Duration = Duration::from_secs(60);
 const MAX_DIM: usize = 4096;
 const MAX_STEPS: usize = 20;
 const MAX_BODY: u64 = 80 * 1024 * 1024;
+/// preview frames are downscaled to this width (aspect kept).
+const PREVIEW_WIDTH: usize = 400;
 
-struct Job {
-    image: Vec<u8>,
-    width: usize,
-    height: usize,
-    steps: Vec<Step>,
-    seed: i64,
-    reply: mpsc::Sender<Result<(Vec<u8>, Vec<String>), String>>,
+/// a render job for the single worker thread. preview jobs carry
+/// a channel for framed multipart chunks (see handle_preview);
+/// render jobs carry the old one-shot reply channel.
+enum Job {
+    Render {
+        image: Vec<u8>,
+        width: usize,
+        height: usize,
+        steps: Vec<Step>,
+        seed: i64,
+        reply: mpsc::Sender<Result<(Vec<u8>, Vec<String>), String>>,
+    },
+    Preview {
+        image: Vec<u8>,
+        width: usize,
+        height: usize,
+        steps: Vec<Step>,
+        seed: i64,
+        boundary: String,
+        frames: mpsc::Sender<Vec<u8>>,
+    },
 }
 
 struct Counters {
     completed: AtomicU64,
     failed: AtomicU64,
+    previews_completed: AtomicU64,
+    previews_failed: AtomicU64,
 }
 
 fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -321,7 +371,7 @@ fn handle_render(
             match parse_render(&request, &body) {
                 Err(e) => error_response(400, &e),
                 Ok((image, width, height, steps, seed)) => {
-                    let job = Job {
+                    let job = Job::Render {
                         image,
                         width,
                         height,
@@ -418,9 +468,158 @@ fn handle_health(
         "uptime_secs": started.elapsed().as_secs(),
         "renders_completed": counters.completed.load(Ordering::Relaxed),
         "renders_failed": counters.failed.load(Ordering::Relaxed),
+        "previews_completed": counters.previews_completed.load(Ordering::Relaxed),
+        "previews_failed": counters.previews_failed.load(Ordering::Relaxed),
     })
     .to_string();
     let _ = request.respond(json_response(200, body));
+}
+
+/// one accumulator frame as a ~400px-wide JPEG part body: u8
+/// conversion (truncation, like the final pixels), CatmullRom
+/// downscale (the core's resize, same filter as fit_array), then
+/// the core's existing JPEG encoder at quality 92. a frame
+/// already at or under 400px wide is encoded at native size —
+/// never upscaled.
+fn preview_jpeg(frame: &Frame) -> Result<Vec<u8>, String> {
+    let rgb = frame.to_u8_trunc();
+    let tw = frame.w.min(PREVIEW_WIDTH);
+    let th = ((frame.h * tw) / frame.w).max(1);
+    let small = if tw == frame.w {
+        rgb
+    } else {
+        resize_rgb(&rgb, frame.w as u32, frame.h as u32, tw as u32, th as u32)
+    };
+    jpeg_encode(&small, tw as u32, th as u32)
+}
+
+/// a `Read` over a channel of byte chunks: each `read` drains
+/// the current chunk, then blocks for the next one until the
+/// deadline. EOF when the sender is dropped (the worker finished
+/// the render and sent the closing delimiter, or failed). a
+/// timeout is an io error — tiny_http aborts the response, so
+/// the client sees a truncated stream rather than a hang.
+struct ChannelReader {
+    rx: mpsc::Receiver<Vec<u8>>,
+    cur: Vec<u8>,
+    pos: usize,
+    deadline: Instant,
+    done: bool,
+}
+
+impl ChannelReader {
+    fn new(rx: mpsc::Receiver<Vec<u8>>, deadline: Instant) -> Self {
+        ChannelReader {
+            rx,
+            cur: Vec::new(),
+            pos: 0,
+            deadline,
+            done: false,
+        }
+    }
+}
+
+impl Read for ChannelReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.pos >= self.cur.len() {
+            if self.done {
+                return Ok(0);
+            }
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            match self.rx.recv_timeout(remaining) {
+                Ok(chunk) => {
+                    self.cur = chunk;
+                    self.pos = 0;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "preview render timed out (over 60s)",
+                    ));
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    self.done = true;
+                    return Ok(0);
+                }
+            }
+        }
+        let n = std::cmp::min(buf.len(), self.cur.len() - self.pos);
+        buf[..n].copy_from_slice(&self.cur[self.pos..self.pos + n]);
+        self.pos += n;
+        Ok(n)
+    }
+}
+
+/// POST /preview: the same multipart request as /render, streamed
+/// back per layer (see the module docstring). the job goes
+/// through the same single-worker queue as /render, so a preview
+/// never runs concurrently with another render. the response
+/// starts streaming as soon as the first layer lands — the
+/// headers go out before the render finishes, which is the
+/// point, and also why a mid-render failure can only end the
+/// stream early, never produce a clean error status.
+fn handle_preview(
+    mut request: tiny_http::Request,
+    jobs: &mpsc::SyncSender<Job>,
+    counters: &Arc<Counters>,
+) {
+    let _ = counters;
+    let mut body = Vec::new();
+    let n = request
+        .as_reader()
+        .take(MAX_BODY + 1)
+        .read_to_end(&mut body);
+    let early_err: Option<String> = match n {
+        Err(e) => Some(format!("could not read body: {e}")),
+        Ok(n) if n as u64 > MAX_BODY => Some("body too large (max 80 MB)".to_string()),
+        Ok(_) => None,
+    };
+    if let Some(e) = early_err {
+        let _ = request.respond(error_response(400, &e));
+        return;
+    }
+    let parsed = parse_render(&request, &body);
+    let (image, width, height, steps, seed) = match parsed {
+        Err(e) => {
+            let _ = request.respond(error_response(400, &e));
+            return;
+        }
+        Ok(v) => v,
+    };
+    // a random boundary: JPEG bytes could in principle contain a
+    // fixed one, and the API parses on it — same property as the
+    // request parser, but free to avoid here.
+    let boundary = format!(
+        "{:016x}{:016x}",
+        rand::rng().random::<u64>(),
+        rand::rng().random::<u64>()
+    );
+    let (tx, rx) = mpsc::channel();
+    let job = Job::Preview {
+        image,
+        width,
+        height,
+        steps,
+        seed,
+        boundary: boundary.clone(),
+        frames: tx,
+    };
+    if jobs.send(job).is_err() {
+        let _ = request.respond(error_response(503, "renderer shutting down"));
+        return;
+    }
+    let reader = ChannelReader::new(rx, Instant::now() + RENDER_TIMEOUT);
+    let content_type = format!("multipart/x-mixed-replace; boundary={boundary}");
+    let resp = Response::new(
+        tiny_http::StatusCode(200),
+        vec![Header::from_bytes(&b"Content-Type"[..], content_type.as_bytes())
+            .expect("boundary is ascii hex")],
+        reader,
+        None,
+        None,
+    )
+    .with_chunked_threshold(0);
+    let _ = request.respond(resp);
 }
 
 fn main() {
@@ -437,17 +636,111 @@ fn main() {
     let counters = Arc::new(Counters {
         completed: AtomicU64::new(0),
         failed: AtomicU64::new(0),
+        previews_completed: AtomicU64::new(0),
+        previews_failed: AtomicU64::new(0),
     });
     // one worker, renders serialized. depth 1: one render in
     // flight, one queued — the peak stays one render's frames.
     let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(1);
+    let worker_counters = Arc::clone(&counters);
     std::thread::spawn(move || {
         while let Ok(job) = jobs_rx.recv() {
-            let result = render_pixels(&job.image, job.width, job.height, &job.steps, job.seed)
-                .map(|r| (r.pixels, r.warnings));
-            // the request thread may have timed out and gone away;
-            // a failed send just drops the result.
-            let _ = job.reply.send(result);
+            match job {
+                Job::Render {
+                    image,
+                    width,
+                    height,
+                    steps,
+                    seed,
+                    reply,
+                } => {
+                    let result =
+                        render_pixels(&image, width, height, &steps, seed)
+                            .map(|r| (r.pixels, r.warnings));
+                    // the request thread may have timed out and gone away;
+                    // a failed send just drops the result.
+                    let _ = reply.send(result);
+                }
+                Job::Preview {
+                    image,
+                    width,
+                    height,
+                    steps,
+                    seed,
+                    boundary,
+                    frames,
+                } => {
+                    // the hook frames each layer's JPEG as a
+                    // multipart part and sends it down the channel
+                    // as it lands; the request thread streams those
+                    // chunks out. the channel is unbounded, so the
+                    // hook never blocks on a slow reader — the
+                    // reader either keeps up or disconnects, and a
+                    // disconnected reader just makes sends fail
+                    // silently here. encoding failures are skipped:
+                    // a layer with no frame is better than a dead
+                    // stream, and the final part still lands.
+                    let tx = frames.clone();
+                    let b = boundary.clone();
+                    let mut hook = |_idx: usize, frame: &Frame| {
+                        if let Ok(jpeg) = preview_jpeg(frame) {
+                            let mut chunk =
+                                Vec::with_capacity(jpeg.len() + 128);
+                            chunk.extend_from_slice(
+                                format!(
+                                    "--{b}\r\nContent-Type: image/jpeg\r\nContent-Length: {}\r\n\r\n",
+                                    jpeg.len()
+                                )
+                                .as_bytes(),
+                            );
+                            chunk.extend_from_slice(&jpeg);
+                            chunk.extend_from_slice(b"\r\n");
+                            let _ = tx.send(chunk);
+                        }
+                    };
+                    let result = render_pixels_with_preview(
+                        &image,
+                        width,
+                        height,
+                        &steps,
+                        seed,
+                        Some(&mut hook),
+                    );
+                    match result {
+                        Ok(r) => {
+                            let mut tail =
+                                Vec::with_capacity(r.pixels.len() + 256);
+                            tail.extend_from_slice(
+                                format!(
+                                    "--{b}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\n\r\n",
+                                    r.pixels.len()
+                                )
+                                .as_bytes(),
+                            );
+                            tail.extend_from_slice(&r.pixels);
+                            tail.extend_from_slice(
+                                format!("\r\n--{b}--\r\n").as_bytes(),
+                            );
+                            let _ = frames.send(tail);
+                            worker_counters
+                                .previews_completed
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(_) => {
+                            // no final part: the client sees the
+                            // stream end early. the request thread
+                            // already sent 200, so there is no clean
+                            // error status to give — the API treats
+                            // a stream with no final part as a
+                            // failed preview.
+                            worker_counters
+                                .previews_failed
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                    // `frames` drops here: the reader hits EOF.
+                }
+            }
         }
     });
     eprintln!("gigglebitch-renderer listening on {addr} (pid {})", std::process::id());
@@ -465,6 +758,7 @@ fn main() {
         std::thread::spawn(move || match (request.method(), path.as_str()) {
             (&Method::Get, "/health") => handle_health(request, started, &counters),
             (&Method::Post, "/render") => handle_render(request, &jobs, &counters),
+            (&Method::Post, "/preview") => handle_preview(request, &jobs, &counters),
             _ => {
                 let _ = request.respond(error_response(404, "unknown route"));
             }

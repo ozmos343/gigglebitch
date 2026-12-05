@@ -33,8 +33,11 @@ use pyo3::prelude::*;
 
 pub use crate::blend::BLEND_NAMES;
 pub use crate::effects::EFFECT_NAMES;
+pub use crate::frame::Frame;
+pub use crate::jpeg::jpeg_encode;
 pub use crate::params::Step;
-pub use crate::pipeline::{RenderResult, render_pixels};
+pub use crate::pipeline::{render_pixels, render_pixels_with_preview, RenderResult};
+pub use crate::resize::resize_rgb;
 
 mod blend;
 mod detectors;
