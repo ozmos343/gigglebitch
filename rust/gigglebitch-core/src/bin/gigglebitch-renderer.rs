@@ -196,22 +196,28 @@ fn parse_multipart(body: &[u8], boundary: &[u8]) -> Result<Vec<(String, Vec<u8>)
     let mut delim = Vec::with_capacity(boundary.len() + 2);
     delim.extend_from_slice(b"--");
     delim.extend_from_slice(boundary);
-    if !body.starts_with(&delim) {
-        return Err("malformed multipart body (no opening boundary)".to_string());
-    }
-    let mut pos = delim.len();
+    // loop invariant: pos is at the start of a delimiter. the
+    // bytes after the delimiter decide: "--" closes the body,
+    // "\r\n" opens the next part. (an earlier shape checked the
+    // two bytes AT pos for "--" — but every delimiter starts with
+    // "--", so it returned after the first part.)
+    let mut pos = 0;
     let mut parts = Vec::new();
     loop {
-        if body.len() >= pos + 2 && &body[pos..pos + 2] == b"--" {
+        if !body[pos..].starts_with(&delim) {
+            return Err("malformed multipart body (expected boundary)".to_string());
+        }
+        let after = pos + delim.len();
+        if body.len() >= after + 2 && &body[after..after + 2] == b"--" {
             // closing delimiter: --boundary--
             return Ok(parts);
         }
-        if body.len() < pos + 2 || &body[pos..pos + 2] != b"\r\n" {
+        if body.len() < after + 2 || &body[after..after + 2] != b"\r\n" {
             return Err(
                 "malformed multipart body (expected CRLF after boundary)".to_string(),
             );
         }
-        pos += 2;
+        pos = after + 2;
         let headers_end = find_subslice(&body[pos..], b"\r\n\r\n")
             .ok_or("malformed multipart body (part headers never end)")?;
         let name = part_name(&body[pos..pos + headers_end])?;

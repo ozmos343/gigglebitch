@@ -6,12 +6,18 @@ checks the hashes match in-process rust exactly, the /health mode
 reporting in each dispatch state, and the fallback chain
 (sidecar down -> in-process rust -> python).
 
+also checks the transport itself, with raw HTTP: the multipart
+request shape (negatives -> clean 400s), the oversized-body cap,
+and the two response modes — buffered (Content-Length, the
+default) vs streaming (?stream=1, chunked), same pixels.
+
 run: .venv/bin/python test_sidecar.py
 needs the release binary: cargo build --release --bin gigglebitch-renderer
 from rust/gigglebitch-core (skips nothing — a missing binary fails
 with instructions, like test_rust.py does for the extension).
 """
 
+import base64
 import hashlib
 import io
 import json
@@ -164,6 +170,111 @@ def main():
             os.environ["GIGGLE_RUST_CORE"] = "0"
             check(f"sidecar == in-process rust: {name}",
                   _sha(got) == _sha(want), f"{_sha(got)[:12]} vs {_sha(want)[:12]}")
+
+        # ---- raw transport checks: multipart negatives, both modes ----
+        def _mp(parts, boundary="testboundary123"):
+            """build a multipart body by hand: parts is a list of
+            (name, filename_or_None, content_type, body_bytes)."""
+            out = bytearray()
+            for name, filename, ctype, data in parts:
+                out += f"--{boundary}\r\n".encode()
+                disp = f'Content-Disposition: form-data; name="{name}"'
+                if filename is not None:
+                    disp += f'; filename="{filename}"'
+                out += disp.encode() + b"\r\n"
+                if ctype:
+                    out += f"Content-Type: {ctype}\r\n".encode()
+                out += b"\r\n" + data + b"\r\n"
+            out += f"--{boundary}--\r\n".encode()
+            return bytes(out), f"multipart/form-data; boundary={boundary}"
+
+        def _post_render(body, ctype, url=SIDECAR_URL + "/render"):
+            return httpx.post(url, content=body,
+                              headers={"Content-Type": ctype},
+                              timeout=10, trust_env=False)
+
+        # a 2x2 invert: solid (10,20,30) -> (245,235,225) everywhere.
+        tiny = Image.new("RGB", (2, 2), (10, 20, 30))
+        meta = {"width": 2, "height": 2, "seed": 343,
+                "steps": [{"op": "effect", "effect": "invert", "params": {},
+                           "blend": "normal", "opacity": 1.0, "index": 0}]}
+        img_bytes = tiny.tobytes()
+        want_pixels = bytes([245, 235, 225]) * 4
+        good_parts = [
+            ("image", "image.rgb", "application/octet-stream", img_bytes),
+            ("meta", None, "application/json", json.dumps(meta).encode()),
+        ]
+        body, ctype = _mp(good_parts)
+        r = _post_render(body, ctype)
+        check("multipart buffered 200 + Content-Length",
+              r.status_code == 200
+              and r.headers.get("content-length") is not None
+              and r.headers.get("transfer-encoding") is None,
+              f"{r.status_code} {dict(r.headers)}")
+        check("multipart buffered pixels correct",
+              r.status_code == 200 and r.content == want_pixels,
+              f"{r.status_code} {len(r.content)} bytes")
+        r = _post_render(body, ctype, SIDECAR_URL + "/render?stream=1")
+        check("streaming 200 + chunked",
+              r.status_code == 200
+              and r.headers.get("transfer-encoding") == "chunked"
+              and r.headers.get("content-length") is None,
+              f"{r.status_code} {dict(r.headers)}")
+        check("streaming pixels == buffered pixels",
+              r.status_code == 200 and r.content == want_pixels,
+              f"{r.status_code} {len(r.content)} bytes")
+        r = _post_render(body, ctype, SIDECAR_URL + "/render?stream=0")
+        check("stream=0 stays buffered",
+              r.status_code == 200
+              and r.headers.get("content-length") is not None
+              and r.headers.get("transfer-encoding") is None,
+              f"{r.status_code} {dict(r.headers)}")
+
+        old_json = json.dumps({
+            "image_b64": base64.b64encode(img_bytes).decode("ascii"),
+            "width": 2, "height": 2, "seed": 343,
+            "steps": meta["steps"],
+        }).encode()
+        r = _post_render(old_json, "application/json")
+        check("old JSON body -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        body, ctype = _mp([good_parts[1]])  # meta only, no image
+        r = _post_render(body, ctype)
+        check("missing image part -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        body, ctype = _mp([good_parts[0]])  # image only, no meta
+        r = _post_render(body, ctype)
+        check("missing meta part -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        body, ctype = _mp([good_parts[0],
+                           ("meta", None, "application/json", b"not json")])
+        r = _post_render(body, ctype)
+        check("bad meta JSON -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        trunc = (b"--testboundary123\r\n"
+                 b'Content-Disposition: form-data; name="meta"\r\n\r\n'
+                 + json.dumps(meta).encode())  # no closing boundary
+        r = _post_render(trunc, "multipart/form-data; boundary=testboundary123")
+        check("truncated multipart -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        bad_meta = dict(meta, width=4, height=4)
+        body, ctype = _mp([
+            ("image", "image.rgb", "application/octet-stream", img_bytes),
+            ("meta", None, "application/json", json.dumps(bad_meta).encode()),
+        ])
+        r = _post_render(body, ctype)
+        check("image size mismatch -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        body, ctype = _mp([good_parts[0], good_parts[0], good_parts[1]])
+        r = _post_render(body, ctype)
+        check("duplicate image part -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        big = b"x" * (80 * 1024 * 1024 + 1)
+        r = _post_render(big, "multipart/form-data; boundary=testboundary123")
+        check("oversized body -> 400", r.status_code == 400,
+              f"{r.status_code} {r.text[:120]}")
+        check("sidecar still healthy after transport abuse",
+              _wait_health(SIDECAR_URL, timeout=5))
 
         # ---- fallback: sidecar down -> in-process rust, then python ----
         proc.terminate()
