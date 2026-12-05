@@ -652,9 +652,23 @@ the reference is the classic-26 parity map
 oz's goal Dec 5, 2026: feature parity with Glitché's filters
 where possible). the map's "gigglebitch today: 18 effects" count
 predates `blur`/`edges`/`invert` landing — the registry now
-lists 21. its status is "plan only — do not build until the
-current discord-side builds land first", and this section is the
-plan for the Rust side of that.
+lists 29 (21 ported + 8 parity, Dec 5, 2026).
+
+**status, Dec 5, 2026 — the first build is done.** the
+missing-easy set below is implemented in
+`rust/gigglebitch-core/src/effects/parity.rs`, registered in
+`primitives.json` + `PARAM_RANGES`, with python-side stubs in
+`gigglebitch/filters/parity.py` that raise a clean rust-only
+error. they render only with `GIGGLE_RUST_CORE=1` until cutover.
+`scan` was built (a swipe-smear effect, not left partial), and
+the `vhs` + `glitch` composite presets ship as files under
+`rust/gigglebitch-core/presets/` (verified through rust only,
+seeded into the global store at cutover). the emoji decision from
+the table landed as the Noto Emoji fallback font (§4.3) — emoji
+palettes render in the cell colour, monochrome outlines, no
+colour emoji. the deferred list below is unchanged: the 3D
+luminance family, liquify, and the six name-only presets stay
+deferred, the six still blocked on oz's screen recording.
 
 ### first build: the missing-easy ones
 

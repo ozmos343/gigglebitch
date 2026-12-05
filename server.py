@@ -68,6 +68,11 @@ from pydantic import BaseModel
 
 # vendored engine, lives in ./gigglebitch/ — see gigglebitch/VENDORED.md
 from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import registers filters)
+from gigglebitch._rust import (
+    run_pipeline,
+    rust_core_available,
+    rust_core_enabled,
+)
 from gigglebitch.blend import BLENDS as _BLENDS
 from gigglebitch.core import DETECTORS as _DETECTORS
 from gigglebitch.core import EFFECTS as _EFFECTS
@@ -279,7 +284,10 @@ def validate_dsl(dsl_text: str, seed: int, user_id: str | None = None,
     palette_map = resolve_palettes(pipeline, user_id, guild_id)
     substitute_palette_chars(pipeline, palette_map)
     try:
-        pipeline.run(Image.new("RGB", (128, 128), (128, 64, 32)))
+        # the dry run follows the same flag as /render: rust when
+        # GIGGLE_RUST_CORE=1, else the python engine (design §10 —
+        # the dry run is just a render).
+        run_pipeline(pipeline, Image.new("RGB", (128, 128), (128, 64, 32)))
     except Exception as e:
         raise ValueError(f"dsl compiles but does not render: {e}") from e
     # warnings from the dry run (dropped glyphs, bag ignoring
@@ -501,9 +509,18 @@ def require_api_token(request: Request) -> None:
 @app.get("/health")
 def health():
     presets = all_presets()
+    rust_on = rust_core_enabled()
     return {
         "status": "ok",
-        "engine": "gigglebitch (python)",
+        "engine": "gigglebitch (rust)" if rust_on else "gigglebitch (python)",
+        # the rust core is feature-flagged: default python, cutover
+        # is oz's call. `available` is whether the compiled
+        # extension imports; `enabled` is whether the flag is on
+        # right now (GIGGLE_RUST_CORE=1).
+        "rust_core": {
+            "available": rust_core_available(),
+            "enabled": rust_on,
+        },
         "presets": len(presets),
         "effects": len(_EFFECTS),
         "blends": sorted(_BLENDS),
@@ -1563,8 +1580,8 @@ async def render(
     def _run():
         # the pipeline already carries resolved palette characters
         # (substituted in validate_dsl) — no global state is touched
-        # at render time.
-        return pipeline.run(img)
+        # at render time. rust when GIGGLE_RUST_CORE=1, else python.
+        return run_pipeline(pipeline, img)
 
     try:
         out_img = await asyncio.wait_for(asyncio.to_thread(_run), timeout=RENDER_TIMEOUT_S)

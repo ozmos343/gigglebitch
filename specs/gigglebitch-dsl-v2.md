@@ -206,6 +206,16 @@ e.g. `bands 12px` is a 400 — bands is a count, not a length.
   multi-stage — gaussian smoothing, gradients, non-maximum
   suppression, double threshold + hysteresis — and needs its own
   design pass before implementation.
+- glitché-parity effects (live Dec 5, 2026, rust core only):
+  `grayscale`, `pixelate`, `rotate`, `mirror`, `lcd`, `polygon`,
+  `noise`, `scan` — implemented in the rust core, with python-side
+  stubs that raise a clean rust-only error. they render only with
+  `GIGGLE_RUST_CORE=1` until cutover. composite presets `vhs` and
+  `glitch` live in `rust/gigglebitch-core/presets/` and seed into
+  the global store at cutover. the 3D luminance family, liquify,
+  and the six name-only presets (burn, fill, gradient, purple,
+  color, blocks) are still deferred — the six are blocked on oz's
+  screen recording, do not guess them.
 
 ### 1.5 errors
 

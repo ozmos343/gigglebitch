@@ -271,6 +271,55 @@ edge detection: a grayscale edge map as a layer, so it blends like anything else
 
 colour inversion: 255 minus the value on every channel. no parameters — a partial inversion is the blend opacity.
 
+### `grayscale` (rust core only)
+
+grey in one step: rec.709 luminance in all three channels, keeping the brightness. no parameters. renders only with `GIGGLE_RUST_CORE=1` — the python engine raises a clean error for it.
+
+### `pixelate` (rust core only)
+
+chunky pixels: one pixel per size×size block, nearest-neighbour upsample. size 8 is the classic chunky look, 2 is barely there, 64 is abstract. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `size` (int, default `8`, range 1 to 64): the block size in pixels. 1 is the original image.
+
+### `rotate` (rust core only)
+
+quarter-turns clockwise. 1 is 90°, 2 is upside down, 3 is 270°, 0 is the original. non-square images rotate, then resize back to the original size. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `turns` (int, default `1`, range 0 to 3): how many quarter-turns clockwise.
+
+### `mirror` (rust core only)
+
+a mirror fold: horizontal folds the left half onto the right, vertical folds the top onto the bottom. not a flip — both halves become the same side. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `axis` (enum, default `horizontal`): which fold. values: `horizontal`, `vertical`
+
+### `lcd` (rust core only)
+
+lcd ghosting: several copies of the image, each rolled sideways a little and with its channels rotated, averaged together. the old lcd-monitor smear. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `copies` (int, default `3`, range 2 to 8): how many copies are averaged. more copies is a softer, wider smear.
+- `offset` (float, default `0.02`, range 0 to 0.2, accepts %): how far apart the copies sit, as a fraction of image width. 0.02 is a faint ghost, 0.2 is a wide smear.
+
+### `polygon` (rust core only)
+
+kaleidoscope fold: the image folded around its centre into a wedge, repeated around the circle. 6 is the classic hexagon, 3 is a triangle, 12 is nearly a mandala. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `segments` (int, default `6`, range 3 to 12): how many wedges the circle is folded into.
+
+### `noise` (rust core only)
+
+uniform per-pixel, per-channel noise in [-amount, +amount]. 0.2 is film grain, 1.0 is a snowstorm. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `amount` (float, default `0.2`, range 0 to 1, accepts %): how strong the noise is. 0 is no noise at all.
+
+### `scan` (rust core only)
+
+a swipe: a random horizontal band smeared along an angle by length pixels, the rest of the image untouched. the glitché scan drag, as a layer. renders only with `GIGGLE_RUST_CORE=1`.
+
+- `band` (int, default `48`, range 8 to 512): how tall the smeared band is, in pixels.
+- `length` (int, default `120`, range 0 to 512): how far the band smears, in pixels. 0 is no smear at all.
+- `angle` (float, default `0`, range 0 to 360): the smear direction in degrees, 0 is horizontal, 90 is vertical.
+
 ## blends — `blend <blend> <opacity>`
 
 the blend modes are Photoshop's blend mode suite — the fade was originally inspired by Photoshop layer blending. `fade` is accepted as a synonym for `blend` and means exactly the same thing.

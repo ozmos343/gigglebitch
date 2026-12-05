@@ -713,7 +713,7 @@ async def dsl_cmd(interaction: discord.Interaction, query: str | None = None):
                 f"could not read the cheat sheet file: {e}", ephemeral=True)
             return
         await interaction.followup.send(
-            content="gigglebitch dsl cheat sheet — 21 effects, 20 blends "
+            content="gigglebitch dsl cheat sheet — 29 effects, 20 blends "
                     "(the blends are the fade types), 16 palettes, 4 detectors. "
                     "generated from the same registry the bot answers from.",
             file=discord.File(io.BytesIO(text.encode("utf-8")),

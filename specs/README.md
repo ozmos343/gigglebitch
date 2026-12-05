@@ -110,7 +110,18 @@ param is a v2 grammar question as much as an engine one.
   mirror, lcd, polygon, noise, emoji-ascii; the 3D luminance family,
   liquify, and the six name-only presets deferred or blocked on oz),
   and block semantics (snapshot stack, sealed-room). depends on
-  `specs/blocks-aliases-design.md`, which has now landed.
+  `specs/blocks-aliases-design.md`, which has now landed. **status,
+  Dec 5, 2026: built** — the crate lives in
+  `rust/gigglebitch-core/`, behind `GIGGLE_RUST_CORE=1` (default
+  python; cutover is oz's call). all 21 ported effects + the 8
+  parity effects are in; `scan` was built as an effect (not left
+  partial), and the `vhs` + `glitch` composite presets ship as files
+  under `rust/gigglebitch-core/presets/` to seed at cutover. the
+  design's ~60–90 MB typical memory target is NOT met as a pyo3
+  extension inside the python host process — measured on the demo
+  tower, the rust path is 10–31% cheaper than the python float32
+  build (e.g. bureaucrat full-res 390 → 277 MB), not 2–4×. see
+  `rust-core-samples/` for the triage table and glyph samples.
 - custom palettes are already built: named palettes saved like presets in sqlite,
   layers user > server > global, validated 2–16 characters in
   `server.py` (`validate_palette_chars`), injected into the engine's `PALETTES`

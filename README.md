@@ -11,6 +11,17 @@ the js and python engines are close dialects, not pixel-identical;
 oz confirmed no preexisting art he knows of was made with the js
 engine, so switching dialects is fine.
 
+rust core (Dec 5, 2026): the engine core is also implemented in
+rust (`rust/gigglebitch-core/`, pyo3, design in
+`specs/rust-engine-core-design.md`), behind the flag
+`GIGGLE_RUST_CORE=1`. default is still the python engine —
+cutover is oz's call. the rust core adds 8 glitché-parity effects
+(`grayscale`, `pixelate`, `rotate`, `mirror`, `lcd`, `polygon`,
+`noise`, `scan`) that render only with the flag on; on the python
+path they raise a clean rust-only error. `/health` reports the
+live engine string and a `rust_core` dict (`available`, `enabled`).
+29 effects, 20 blends, 77 presets.
+
 ## what is here
 
 - `server.py` — fastapi api wrapping the vendored gigglebitch engine
@@ -35,7 +46,7 @@ base url default `http://127.0.0.1:8000`
 | `GET /` | route list |
 | `GET /presets?include=all\|builtin\|file\|user\|server&user_id=&guild_id=` | list presets (name, source, dsl, layers). with `user_id`/`guild_id` the list is resolved user > server > global, deduped by name; without them it's the legacy flat list (77 shipped + legacy user) |
 | `GET /presets/{name}?user_id=&guild_id=` | one preset, resolved the same way |
-| `GET /effects` | 21 effects with param names/defaults, 20 blends, 4 detectors, palettes |
+| `GET /effects` | 29 effects with param names/defaults, 20 blends, 4 detectors, palettes |
 | `POST /render` | multipart: exactly one of `image` file / `image_id`, exactly one of `preset`, `dsl`, `dsl_file`; optional `seed` (default 343), `id` (base id for a fresh upload), `slug` (iteration name), `save` (`true` to store), `user_id`, `guild_id`. returns png bytes, with `X-Giggle-Seed`, `X-Giggle-Preset`, `X-Giggle-Layers`, `X-Giggle-Entry-Id`, `X-Giggle-Base-Id`, `X-Giggle-Stored` (`true`/`false`) headers. **ephemeral by default** — nothing is stored unless `id` / `slug` / `save=true` opts in (see below) |
 | `POST /presets` | json `{name, dsl, overwrite?, scope=user\|server, user_id, guild_id}` — validates the dsl first. scoped saves go to sqlite in the user/server layer and may shadow a global name; unscoped saves go to the legacy unscoped layer and still 409 on shipped names |
 | `DELETE /presets/{name}?scope=&user_id=&guild_id=` | delete a scoped (or legacy) preset |
@@ -481,7 +492,7 @@ file /tmp/glitched.png   # PNG image data, 1920 x 1280
 
 verified 2026-12-04, all checks passed (see below for the exact run).
 the script checks: health, 77 presets (69 file + 8 builtin),
-21 effects, 20 blends, renders with `vhs_ghost`, `apostle_static`,
+29 effects, 20 blends, renders with `vhs_ghost`, `apostle_static`,
 `wet_socks`, inline dsl, and a `.glitch` file upload; repeat render
 byte-identical; different seed differs; bad dsl → 400 with errors;
 unknown preset → 404; no pipeline → 400; save/list/render a user
@@ -667,7 +678,7 @@ api + bot are deployed on the ec2 box (54.204.96.124, ubuntu 24.04,
 t3.micro, `gigglebitch-api` + `gigglebitch-discord` systemd units,
 `/home/ubuntu/gigglebitch-api/`). the old "not deployed" notes above
 are stale. the tunnel `harness-tunnel.service` runs on the same box.
-`/health` answers ok, 77 presets, 21 effects.
+`/health` answers ok, 77 presets, 29 effects.
 
 ## web frontend switch (done 2026-12-05)
 

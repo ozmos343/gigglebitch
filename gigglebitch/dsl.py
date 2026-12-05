@@ -137,6 +137,12 @@ PARAM_RANGES = {
     "row_echo": {"echoes": (1, 30), "max_gap": (1, 200)},
     "blur": {"radius": (0.0, None), "angle": (0, 360)},
     "edges": {"threshold": (0.0, 1.0)},
+    "pixelate": {"size": (1, 64)},
+    "rotate": {"turns": (0, 3)},
+    "lcd": {"copies": (2, 8), "offset": (0.0, 0.2)},
+    "polygon": {"segments": (3, 12)},
+    "noise": {"amount": (0.0, 1.0)},
+    "scan": {"band": (8, 512), "length": (0, 512), "angle": (0, 360)},
 }
 
 # % acceptance: effect -> {param: (lo, hi or None for no cap)}.
@@ -155,6 +161,8 @@ _PERCENT_ACCEPTING = {
     "chroma_drift": ["drift"],
     "ascii": ["jitter"],
     "edges": ["threshold"],
+    "lcd": ["offset"],
+    "noise": ["amount"],
 }
 PERCENT_PARAMS = {
     fx: {p: PARAM_RANGES[fx][p] for p in ps}
