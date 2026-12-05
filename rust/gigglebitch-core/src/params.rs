@@ -286,3 +286,193 @@ fn get_params(d: &Bound<PyDict>) -> PyResult<Params> {
     }
     Ok(Params { map })
 }
+
+// ---------- JSON parsing (the standalone renderer sidecar) ----------
+//
+// the same steps the python shim builds as dicts, read from a JSON
+// body instead of a PyDict. the validation mirrors FromPyObject
+// above exactly (same error strings, same defaults, same blend
+// check) so a step the python path accepts is accepted here and
+// vice versa — the sidecar must never be a second, divergent
+// dialect. serde_json::Value is the input type so no serde derive
+// is needed on these types.
+
+use serde_json::Value as JsonValue;
+
+impl ParamValue {
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        match v {
+            JsonValue::Null => Ok(ParamValue::Null),
+            // bool before int: JSON true must never read as 1.
+            JsonValue::Bool(b) => Ok(ParamValue::Bool(*b)),
+            JsonValue::Number(n) => {
+                if let Some(i) = n.as_i64() {
+                    Ok(ParamValue::Int(i))
+                } else if let Some(f) = n.as_f64() {
+                    Ok(ParamValue::Float(f))
+                } else {
+                    Err(format!("unsupported parameter value: {v}"))
+                }
+            }
+            JsonValue::String(s) => Ok(ParamValue::Str(s.clone())),
+            _ => Err(format!("unsupported parameter value: {v}")),
+        }
+    }
+}
+
+fn json_str(
+    d: &serde_json::Map<String, JsonValue>,
+    key: &str,
+    default: &str,
+) -> Result<String, String> {
+    match d.get(key) {
+        None | Some(JsonValue::Null) => Ok(default.to_string()),
+        Some(JsonValue::String(s)) => Ok(s.clone()),
+        Some(v) => Err(format!("{key:?} must be a string, got {v}")),
+    }
+}
+
+fn json_f64(
+    d: &serde_json::Map<String, JsonValue>,
+    key: &str,
+    default: f64,
+) -> Result<f64, String> {
+    match d.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(v) => v.as_f64().ok_or_else(|| {
+            format!("{key:?} must be a number, got {v}")
+        }),
+    }
+}
+
+fn json_usize(
+    d: &serde_json::Map<String, JsonValue>,
+    key: &str,
+    default: usize,
+) -> Result<usize, String> {
+    match d.get(key) {
+        None | Some(JsonValue::Null) => Ok(default),
+        Some(v) => v.as_u64().and_then(|u| usize::try_from(u).ok()).ok_or_else(|| {
+            format!("{key:?} must be a whole number, got {v}")
+        }),
+    }
+}
+
+fn json_params(d: &serde_json::Map<String, JsonValue>) -> Result<Params, String> {
+    let mut map = HashMap::new();
+    if let Some(p) = d.get("params") {
+        let pd = p
+            .as_object()
+            .ok_or("'params' must be a dict")?;
+        for (k, v) in pd {
+            map.insert(k.clone(), ParamValue::from_json(v)?);
+        }
+    }
+    Ok(Params { map })
+}
+
+fn check_blend_json(blend: &str) -> Result<(), String> {
+    if is_blend(blend) {
+        Ok(())
+    } else {
+        Err(format!("unknown blend {blend:?}"))
+    }
+}
+
+impl Step {
+    pub fn from_json(v: &JsonValue) -> Result<Self, String> {
+        let d = v
+            .as_object()
+            .ok_or("a step must be an object")?;
+        let op = d
+            .get("op")
+            .and_then(|o| o.as_str())
+            .ok_or("a step needs 'op'")?;
+        match op {
+            "enter" => Ok(Step::Enter),
+            "exit" => {
+                let blend = json_str(d, "blend", "normal")?;
+                check_blend_json(&blend)?;
+                let opacity = json_f64(d, "opacity", 1.0)? as f32;
+                Ok(Step::Exit { blend, opacity })
+            }
+            "effect" => {
+                let effect = json_str(d, "effect", "")?;
+                if effect.is_empty() {
+                    return Err("an effect step needs 'effect'".into());
+                }
+                let params = json_params(d)?;
+                let blend = json_str(d, "blend", "normal")?;
+                check_blend_json(&blend)?;
+                let opacity = json_f64(d, "opacity", 1.0)? as f32;
+                let index = json_usize(d, "index", 0)?;
+                Ok(Step::Fx {
+                    effect,
+                    params,
+                    blend,
+                    opacity,
+                    index,
+                })
+            }
+            other => Err(format!("unknown step op {other:?}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod json_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn step(v: serde_json::Value) -> Result<Step, String> {
+        Step::from_json(&v)
+    }
+
+    #[test]
+    fn json_effect_step_all_value_types() {
+        let s = step(json!({
+            "op": "effect", "effect": "edges",
+            "params": {"mode": "sobel", "threshold": 0.5,
+                       "invert": true, "count": 3, "nothing": null},
+            "blend": "screen", "opacity": 0.5, "index": 2,
+        }))
+        .unwrap();
+        if let Step::Fx { effect, params, blend, opacity, index } = s {
+            assert_eq!(effect, "edges");
+            assert_eq!(blend, "screen");
+            assert_eq!(opacity, 0.5);
+            assert_eq!(index, 2);
+            assert_eq!(params.map["mode"], ParamValue::Str("sobel".into()));
+            assert_eq!(params.map["threshold"], ParamValue::Float(0.5));
+            // bool must never read as int 1.
+            assert_eq!(params.map["invert"], ParamValue::Bool(true));
+            assert_eq!(params.map["count"], ParamValue::Int(3));
+            assert_eq!(params.map["nothing"], ParamValue::Null);
+        } else {
+            panic!("expected Fx");
+        }
+    }
+
+    #[test]
+    fn json_enter_exit() {
+        assert!(matches!(step(json!({"op": "enter"})), Ok(Step::Enter)));
+        assert!(matches!(
+            step(json!({"op": "exit", "blend": "multiply", "opacity": 0.25})),
+            Ok(Step::Exit { .. })
+        ));
+    }
+
+    #[test]
+    fn json_rejects_bad_steps() {
+        // unknown op, missing op, unknown blend, non-dict params,
+        // array as a parameter value.
+        assert!(step(json!({"op": "nope"})).is_err());
+        assert!(step(json!({"effect": "blur"})).is_err());
+        assert!(step(json!({"op": "effect", "effect": "blur",
+                            "params": {}, "blend": "nope"})).is_err());
+        assert!(step(json!({"op": "effect", "effect": "blur",
+                            "params": []})).is_err());
+        assert!(step(json!({"op": "effect", "effect": "blur",
+                            "params": {"radius": [1, 2]}})).is_err());
+    }
+}

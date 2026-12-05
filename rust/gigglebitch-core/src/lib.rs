@@ -31,9 +31,10 @@
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 
-use crate::effects::EFFECT_NAMES;
-use crate::params::Step;
-use crate::pipeline::render_pixels;
+pub use crate::blend::BLEND_NAMES;
+pub use crate::effects::EFFECT_NAMES;
+pub use crate::params::Step;
+pub use crate::pipeline::{RenderResult, render_pixels};
 
 mod blend;
 mod detectors;
@@ -46,6 +47,11 @@ mod params;
 mod pipeline;
 mod resize;
 mod rng;
+
+// (BLEND_NAMES, EFFECT_NAMES, Step, render_pixels and
+// RenderResult are imported as `pub use` above, so the standalone
+// renderer binary reads them as gigglebitch_core::BLEND_NAMES
+// etc. the pyo3 surface below is unchanged.)
 
 /// one render. `steps` is a list of dicts, built by the python
 /// shim from a compiled Pipeline — see params.rs for the shape.
