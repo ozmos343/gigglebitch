@@ -168,11 +168,12 @@ def _init_schema(conn) -> None:
 
 
 def _count_layers(dsl_text: str) -> int:
-    return sum(
-        1
-        for line in (dsl_text or "").splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    )
+    """display count for a preset's listing: block and alias
+    definitions count 0, reference lines count 1 — the same rule
+    the parser enforces. delegated to the dsl so the two can never
+    disagree."""
+    from gigglebitch.dsl import count_layers
+    return count_layers(dsl_text)
 
 
 def _entry_from_row(row) -> dict:

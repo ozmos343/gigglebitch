@@ -23,6 +23,31 @@ use preset <name>
 - every effect name, param name, blend, palette and detector must come from this sheet — nothing else exists.
 - a `%` after a number means percent on float parameters marked as accepting it — see ## percentages below.
 
+## blocks + aliases
+
+a **block** is a named group of filters. define it once at the top of the file, reference it by its bare name. a block renders against a snapshot of the canvas as it was before the block started; its inner lines run in definition order, each with its own blend; then the group result blends back into the snapshot with the blend on the reference line — the reference line's blend is the block's exit blend, not a layer fade. a block is sealed: its inner layers only ever see the previous layer's output, never the block's base. blocks nest by reference (max depth 3). a block with no placeholders takes no arguments.
+
+```
+block celshade {
+  layer edges mode sobel threshold 30%
+  layer invert
+  layer blur mode gaussian radius 8
+}
+celshade blend soft_light 60%
+```
+
+an **alias** is a parametrized single effect — a block is the group version of the same idea. values marked `?` (or `?name`) are placeholders that must be filled when the alias is used; using it without filling one is a validate error. aliases are local to the preset file. use one by its bare name, or as a layer line:
+
+```
+alias softblur blur mode gaussian radius ?
+softblur 12
+layer softblur radius 12
+```
+
+a bare name on its own line references whatever the name is — a layer, an alias, or a block. a fade on a reference line replaces the referenced item's fade. `use <name>` stays layer-only (a block or alias there is an error), and `as` is allowed on a single-layer reference but not on a block reference (a block expands to many layers — it can't be named as one layer). one shared namespace per file for layers, blocks, and aliases; names defined inside a block are scoped to that block and don't leak out. `->` is not syntax. `_` is not a placeholder — use `?`.
+
+placeholders are filled positionally or by name (`celshade 30%`, `celshade threshold 30%`); a `name value` pair may name the placeholder or, when unambiguous, its parameter. a filled value is type- and range-checked at the use site, and the error names the value as written (`celshade threshold is 150%, outside its range 0.0 to 1.0`). definitions count 0 toward the 20-layer cap; a block reference counts its expanded layers, an alias or layer reference counts 1.
+
 ## example
 
 ```

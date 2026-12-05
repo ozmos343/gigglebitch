@@ -232,11 +232,11 @@ def main():
     check("named layers: parse clean", not errs, str([e.format() for e in errs]))
     check("named layers: use expands to the named layer",
           len(layers) == 3 and layers[1].kind == "use"
-          and layers[1].expanded[0].name == "grain", "")
+          and layers[1].expanded[0][1].name == "grain", "")
     pipe = compile_dsl(
         "layer ascii palette dense cell 10 as grain\nuse grain\n", 343)
     check("named layers: flat copy renders twice the glyphs",
-          len(pipe.steps) == 2 and pipe.steps[0][0].name == pipe.steps[1][0].name, "")
+          len(pipe.steps) == 2 and pipe.steps[0][1].name == pipe.steps[1][1].name, "")
     layers, errs = parse_layers("layer grain as ascii palette dense cell 10\nuse grain\n", 343)
     check("named layers: name-first form", not errs and layers[0].name == "grain",
           str([e.format() for e in errs]))
@@ -384,7 +384,7 @@ def main():
     for dsl, needle, label in [
         ("layer feedback decay 1.5 fade normal\n", "feedback decay is 1.5",
          "plain float above range"),
-        ("layer feedback decay 150% fade normal\n", "feedback decay=150% is 1.5",
+        ("layer feedback decay 150% fade normal\n", "feedback decay is 150%",
          "% above range"),
         ("layer channel_shift amount 2 fade normal\n", "channel_shift amount is 2",
          "plain amount above 1"),
@@ -468,8 +468,8 @@ def main():
     check("registry: dsl_syntax is the new syntax",
           "layer <effect>" in reg["dsl_syntax"] and "param=value" not in reg["dsl_syntax"]
           and "| blend" not in reg["dsl_syntax"], "")
-    check("registry: keywords layer/use/as/blend/fade/mode",
-          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "blend", "fade", "mode"],
+    check("registry: keywords layer/use/as/block/alias/?/blend/fade/mode",
+          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode"],
           str([k["name"] for k in reg.get("keywords", [])]))
 
     # ---- POST /dsl/validate, when a server answers ----

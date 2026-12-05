@@ -218,6 +218,53 @@ the registry can, the closest valid name ("did you mean
 what makes "did you mean" possible in the IDE: the editor can offer
 a correction without a full re-parse.
 
+### 1.6 blocks + aliases
+
+blocks and aliases are the grouping layer on top of §1.1–§1.3.
+the full design is `specs/blocks-aliases-design.md` — this section
+is the pointer, not the spec.
+
+- a **block** is a named group of filters: `block <name> {` … `}`
+  at the top level, referenced by its bare name. it renders
+  against a snapshot of the canvas as it was before the block;
+  inner lines run serially in definition order, each with its own
+  blend; then the group result blends back into the snapshot with
+  the blend on the reference line — the reference line's blend is
+  the block's exit blend. a block is sealed: inner layers only ever
+  see the previous layer's output, never the block's base. blocks
+  nest by reference (max depth 3). a block with no placeholders
+  takes no arguments.
+- an **alias** is a parametrized single effect:
+  `alias <name> <effect> <param> <value-or-?> ...`, one real
+  effect only, local to the preset file. values marked `?` (or
+  `?name`) are placeholders, filled at the use site — by bare
+  name (`softblur 12`) or as a layer line
+  (`layer softblur radius 12`). using one without filling a
+  placeholder is a validate error.
+- a bare name on its own line references whatever the name is — a
+  layer, an alias, or a block. a fade on a reference line replaces
+  the referenced item's fade. `use <name>` stays layer-only, and
+  `as` is allowed on a single-layer reference but not on a block
+  reference. one shared namespace per file; names defined inside a
+  block are scoped to that block. `->` is not syntax; `_` is not a
+  placeholder — use `?`.
+- the cap counts definitions as 0, a block reference as its
+  expanded layers, an alias or layer reference as 1. the first
+  use case is cel shading — `edges` + `invert` + gaussian `blur`,
+  exit blend `soft_light 60%` — which renders as a block at
+  1200px and full res, byte-identical on repeat.
+- the IDE (§2) treats blocks and aliases as first-class: the
+  autocomplete offers their names, the docs strip describes the
+  token under the caret, go-to-definition / find-all-uses / rename
+  work across them, a block reference renders as a reference row
+  with its exit blend editable, an alias use renders as a normal
+  layer row with its use-site args editable, and the definitions
+  live in a separate collapsible section above the stack,
+  read-only in v1. the mirror never rewrites definition text.
+- the Rust core port is `specs/rust-engine-core-design.md` §9,
+  re-checked Dec 5, 2026 against the landed spec and the live
+  Python implementation.
+
 ## 2. the IDE — the centre
 
 the IDE is a DSL studio in the web frontend, after the frontend

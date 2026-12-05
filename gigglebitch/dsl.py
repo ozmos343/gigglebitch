@@ -55,6 +55,23 @@ user > server > global by the caller, through preset_resolver);
 a preset's own named layers are resolved inside itself and do not
 leak out.
 
+blocks and aliases (specs/blocks-aliases-design.md): a block is a
+named group of filters, defined once at the top of the file —
+`block <name> {` ... `}` — and referenced by its bare name. it
+renders against a snapshot of the canvas as it was before the
+block started; inner lines run serially, each with its own blend;
+the group result blends back into the snapshot with the blend on
+the reference line. a block is sealed: inner lines only ever see
+the previous layer's output, never the block's base. an alias is
+a parametrized single effect — `alias <name> <effect> <param>
+<value> ...` — with `?` (or `?name`) where a value must be
+supplied at the use site; a `?` placeholder must be filled at
+every use site, positionally in definition order or by name
+(`name value`). layers, blocks and aliases share one namespace
+per file; a name is only ever one kind of thing. definitions are
+top-level only and count 0 toward the 20-layer cap; a block
+reference counts the layers its expansion produces.
+
 errors are dsl:line:col: message, with a "did you mean" suggestion
 where the registry can offer one. parsing is tolerant per line:
 parse_layers returns every error it found, so the ide can show
@@ -237,20 +254,76 @@ class ParamValue:
         self.value = value
 
 
+class Placeholder:
+    """a `?` placeholder in a block or alias definition. name is
+    None for an anonymous `?`, or the name for `?name`. index is
+    its position in the definition's placeholder list (definition
+    order). a placeholder must be filled at every use site; an
+    unfilled one is a validate error at the reference line."""
+    __slots__ = ("name", "index")
+
+    def __init__(self, name=None, index=0):
+        self.name = name
+        self.index = index
+
+    def __repr__(self):
+        return f"Placeholder({self.name!r}, {self.index})"
+
+
+class BlockDef:
+    """a block definition: name, the template inner layers (model
+    Layers, some carrying Placeholder params or placeholder args),
+    the ordered placeholder descriptors (one per placeholder, in
+    definition order), the definition line, and the raw definition
+    text (header through `}`, for serialisation)."""
+    __slots__ = ("name", "template", "placeholders", "line", "text")
+
+    def __init__(self, name, template, placeholders, line, text):
+        self.name = name
+        self.template = template
+        # placeholders: list of dicts {name, effect, param, spec}
+        self.placeholders = placeholders
+        self.line = line
+        self.text = text
+
+
+class AliasDef:
+    """an alias definition: one real effect, its params (fixed
+    ParamValues and Placeholders), the ordered placeholder
+    descriptors, the definition line, and the raw line text."""
+    __slots__ = ("name", "effect", "params", "placeholders", "line", "text")
+
+    def __init__(self, name, effect, params, placeholders, line, text):
+        self.name = name
+        self.effect = effect
+        self.params = params
+        # placeholders: list of dicts {name, effect, param, spec}
+        self.placeholders = placeholders
+        self.line = line
+        self.text = text
+
+
 class Layer:
     """one layer in the model. kind is 'effect' (a real layer),
-    'use' (a named-layer reference) or 'use_preset' (a preset
-    reference). use forms carry their expansion in `expanded` so
-    compile can flatten them and the serialiser can still write
-    the reference back."""
+    'use' (a named-layer reference), 'use_preset' (a preset
+    reference), 'block_ref' (a block reference), 'alias' (an
+    alias use, bare or `layer` form) or 'layer_ref' (a bare
+    reference to a named layer). use forms carry their expansion
+    in `expanded` so compile can flatten them and the serialiser
+    can still write the reference back. an expansion is a list of
+    ops: ("fx", layer), ("enter",) or ("exit", blend_name,
+    opacity)."""
 
     __slots__ = ("kind", "effect", "params", "name", "fade_blend",
                  "fade_opacity", "fade_word", "use_name", "preset_name",
-                 "expanded")
+                 "expanded", "block_name", "alias_name", "args",
+                 "form", "arg_fills", "fade_written")
 
     def __init__(self, kind="effect", effect=None, params=None, name=None,
                  fade_blend="normal", fade_opacity=None, fade_word="fade",
-                 use_name=None, preset_name=None, expanded=None):
+                 use_name=None, preset_name=None, expanded=None,
+                 block_name=None, alias_name=None, args=None,
+                 form=None, arg_fills=None, fade_written=False):
         self.kind = kind
         self.effect = effect
         self.params = params or {}
@@ -263,6 +336,18 @@ class Layer:
         self.use_name = use_name
         self.preset_name = preset_name
         self.expanded = expanded or []
+        self.block_name = block_name
+        self.alias_name = alias_name
+        self.args = args
+        self.form = form
+        # block_ref / alias: placeholder index -> ParamValue or
+        # Placeholder (the args as filled, for expansion).
+        self.arg_fills = arg_fills
+        # whether the line wrote a fade/blend at all — the
+        # serialiser writes a reference line's fade only when it
+        # was given (a missing fade means the referenced item's
+        # own fade applies).
+        self.fade_written = fade_written
 
     @property
     def fade_value(self):
@@ -295,7 +380,14 @@ def _parse_number(tok, what, line, col, percent_range=None, allow_px=False,
             f = float(tok[:-1]) / 100.0
         except ValueError:
             raise DslError(f"invalid percentage for {what}: {tok!r}", line, col)
-        _check_range(f, f"{what}={tok}", line, col, percent_range)
+        # the error names the value as written (150%), not the
+        # converted fraction (1.5) — e.g. `celshade threshold is
+        # 150%, outside its range 0.0 to 1.0`.
+        lo, hi = percent_range
+        if f < lo or (hi is not None and f > hi):
+            hi_txt = f" to {hi}" if hi is not None else " and up"
+            raise DslError(f"{what} is {tok}, outside its range "
+                           f"{lo}{hi_txt}", line, col)
         return f
     if tok.endswith("px"):
         if not allow_px:
@@ -326,10 +418,13 @@ def _parse_number(tok, what, line, col, percent_range=None, allow_px=False,
     return int(f) if f.is_integer() else f
 
 
-def _parse_value(tok, rng, fx_name, param, spec, line, col):
+def _parse_value(tok, rng, fx_name, param, spec, line, col, display=None):
     """one parameter value token (or an a..b range) -> ParamValue.
-    ranges roll from rng now, deterministically per seed."""
-    what = f"{fx_name} {param}"
+    ranges roll from rng now, deterministically per seed. display
+    overrides the name in error messages (a block/alias reference
+    names the block, e.g. `celshade threshold ...`, while the range
+    lookup still uses the real effect)."""
+    what = display or f"{fx_name} {param}"
     percent_range = PERCENT_PARAMS.get(fx_name, {}).get(param)
     plain_range = PARAM_RANGES.get(fx_name, {}).get(param)
     allow_px = param in PX_PARAMS
@@ -404,32 +499,196 @@ def _parse_fade(tokens, i, lineno):
     return blend, opacity, j
 
 
+_PLACEHOLDER_RE = re.compile(r"^\?([a-z0-9_-]*)$")
+
+
+def _placeholder_name(tok):
+    """a `?` or `?name` token -> the placeholder name (None for an
+    anonymous `?`), or None if the token is not a placeholder.
+    callers check tok.startswith("?") first to tell a malformed
+    placeholder (`?Foo`) from a plain value."""
+    m = _PLACEHOLDER_RE.match(tok)
+    if m is None:
+        return None
+    return m.group(1) or None
+
+
+def _token_plausible_for(tok, spec):
+    """is tok a plausible value for a parameter with this registry
+    spec? used only to tell a `name value` pair's name apart from
+    a positional value on a block/alias reference line — a token
+    that cannot be a value for the next placeholder must be a
+    name. never rolls rng and never raises."""
+    if tok.startswith("?"):
+        return True
+    if ".." in tok:
+        a, b = tok.split("..", 1)
+        return bool(a and b and _token_plausible_for(a, spec)
+                    and _token_plausible_for(b, spec))
+    ptype = (spec or {}).get("type", "unknown")
+    if ptype == "bool":
+        return tok in ("true", "false")
+    if ptype == "enum":
+        values = (spec or {}).get("values") or []
+        if not values:
+            return True  # palette names etc. — any token fits
+        return tok in values
+    if ptype in ("int", "float", "unknown"):
+        if tok.endswith("%"):
+            return bool(NUM_RE.match(tok[:-1]))
+        if tok.endswith("px"):
+            return bool(NUM_RE.match(tok[:-2]))
+        if FRAC_RE.match(tok):
+            return True
+        return bool(NUM_RE.match(tok))
+    return True  # string parameters take any token
+
+
 class _Parser:
     """one parse of one text. keeps the rng, the named layers, the
-    preset stack (cycle guard) and the error list."""
+    preset stack (cycle guard) and the error list. also the
+    block/alias namespace (self.blocks, self.aliases) and the
+    definition list (self.definitions, in definition order), and
+    the block body being parsed right now (self._body, None at
+    the top level)."""
 
     def __init__(self, seed=0, preset_resolver=None):
         self.rng = random.Random(seed)
         self.preset_resolver = preset_resolver
         self.named = {}
+        self.blocks = {}
+        self.aliases = {}
+        # definitions in definition order: {"kind", "name", "line", "text"}
+        self.definitions = []
         self.errors = []
         self.layers = []
         self.expanded_count = 0
+        # while a block body is being parsed: {"name", "line",
+        # "template", "local", "sink"} or None.
+        self._body = None
+        # the definition's placeholder sink (list of descriptors),
+        # or None at the top level. a `?` outside a definition is
+        # an error, never a placeholder.
+        self._placeholder_sink = None
+        # the definition being parsed (for error messages) and the
+        # block name on the defining stack (cycle guard).
+        self._defining_name = None
+        self._defining_kind = None
+        self._defining = None
+        # the rng definition-time rolls draw from. a range written
+        # inside a definition is a template constant, not a render
+        # draw: it is re-rolled at expansion (block layers) or
+        # shared as a constant (alias fixed values and args), so
+        # it must not consume the shared stream — or a block used
+        # twice would roll differently from the same layers
+        # written out flat. fresh per definition, seeded 0, so
+        # definition-time values are deterministic constants.
+        self._def_rng = None
+        # while True, _check_cap is a no-op — definition bodies
+        # count 0; the cap is enforced at the reference line.
+        self._cap_suspended = False
+
+    def _rng_for_values(self):
+        """the rng a value roll draws from right now: the
+        definition rng while a definition is being parsed (its
+        ranges are template constants), the shared stream
+        otherwise (top-level layers and use sites, in flattened
+        order)."""
+        if self._placeholder_sink is not None and self._def_rng is not None:
+            return self._def_rng
+        return self.rng
 
     def _check_cap(self, n, lineno, col):
+        if self._cap_suspended:
+            return
         self.expanded_count += n
         if self.expanded_count > MAX_LAYERS:
             raise DslError(
                 f"{self.expanded_count} layers after expanding uses, max is {MAX_LAYERS}",
                 lineno, col)
 
+    def _register_placeholder(self, name, effect, param, spec, lineno, col):
+        """record a placeholder in the definition being parsed.
+        returns its index in the sink. a named placeholder given
+        twice in one definition is an error (a `name value` pair
+        must fill exactly one placeholder)."""
+        sink = self._placeholder_sink
+        if name is not None:
+            for idx, d in enumerate(sink):
+                if d["name"] == name:
+                    raise DslError(
+                        f"placeholder ?{name} is given twice in "
+                        f"{self._defining_kind} {self._defining_name}",
+                        lineno, col)
+        idx = len(sink)
+        sink.append({"name": name, "effect": effect, "param": param,
+                     "spec": spec})
+        return idx
+
+    def _placeholder_desc(self, effect, param):
+        """the descriptor for a placeholder slot: effect, param and
+        the registry spec, so a filled value can be validated
+        against the real parameter at the use site."""
+        spec = _effect_params(effect).get(param) or {}
+        return {"name": None, "effect": effect, "param": param,
+                "spec": spec}
+
+    def _lookup_name(self, name):
+        """a bare name -> (kind, object) from the block-local scope
+        first, then the file namespace. kind is "layer", "block"
+        or "alias". None when the name is not defined."""
+        if self._body is not None:
+            local = self._body["local"].get(name)
+            if local is not None:
+                return ("layer", local)
+        if name in self.named:
+            return ("layer", self.named[name])
+        if name in self.blocks:
+            return ("block", self.blocks[name])
+        if name in self.aliases:
+            return ("alias", self.aliases[name])
+        return None
+
+    def _all_names(self):
+        """every name the file knows, for did-you-mean."""
+        names = list(self.named) + list(self.blocks) + list(self.aliases)
+        if self._body is not None:
+            names += list(self._body["local"])
+        return names
+
     def parse_text(self, text, stack=()):
-        for lineno, raw in enumerate(text.splitlines(), 1):
+        lines = (text or "").splitlines()
+        i = 0
+        while i < len(lines):
+            lineno = i + 1
+            raw = lines[i]
+            i += 1
             if not raw.strip() or raw.strip().startswith("#"):
                 continue
             tokens = [(m.group(0), m.start() + 1)
                       for m in TOKEN_RE.finditer(raw)]
             if not tokens:
+                continue
+            if tokens[0][0] == "block" and self._body is None:
+                # a block definition: collect the body lines up to
+                # a lone `}`, then parse the whole definition.
+                body = []
+                closed = False
+                while i < len(lines):
+                    blineno = i + 1
+                    braw = lines[i]
+                    i += 1
+                    bs = braw.strip()
+                    if not bs or bs.startswith("#"):
+                        continue
+                    if bs == "}":
+                        closed = True
+                        break
+                    body.append((blineno, braw))
+                self._parse_block(tokens, lineno, raw, body, closed, stack)
+                continue
+            if tokens[0][0] == "alias" and self._body is None:
+                self._parse_alias(tokens, lineno, raw.rstrip())
                 continue
             try:
                 layer = self._parse_line(tokens, lineno, stack)
@@ -447,6 +706,731 @@ class _Parser:
                 self.named[layer.name] = layer
             self.layers.append(layer)
         return self.layers
+
+    def _parse_block(self, tokens, lineno, raw_header, body, closed, stack):
+        """tokens is the `block <name> {` header line; body is the
+        list of (lineno, raw) lines inside, closed whether a lone
+        `}` was found. registers the BlockDef, or records errors
+        and registers nothing."""
+        if len(tokens) < 2:
+            self.errors.append(DslError(
+                "block needs a name and { after it, e.g. block celshade {",
+                lineno, tokens[0][1]))
+            return
+        name, ncol = tokens[1]
+        if not NAME_RE.match(name):
+            self.errors.append(DslError(
+                f"block name {name!r} must be lowercase letters/digits/_/-, "
+                f"start with a letter or digit, max 64 chars",
+                lineno, ncol))
+            return
+        if len(tokens) < 3 or tokens[2][0] != "{":
+            self.errors.append(DslError(
+                f"block {name} needs {{ after its name, e.g. block {name} {{",
+                lineno, ncol))
+            return
+        if len(tokens) > 3:
+            self.errors.append(DslError(
+                f"unexpected text after block {name} {{: {tokens[3][0]!r}",
+                lineno, tokens[3][1]))
+            return
+        if (name in self.named or name in self.blocks
+                or name in self.aliases):
+            self.errors.append(DslError(
+                f"name {name!r} is already defined", lineno, ncol))
+            return
+        if not closed:
+            self.errors.append(DslError(
+                f"block {name} is missing its closing }}", lineno, ncol))
+            return
+        if not body:
+            self.errors.append(DslError(
+                f"block {name} has no layers", lineno, ncol))
+            return
+        # parse the body lines into the template. names defined
+        # here are scoped to the block; the cap is suspended
+        # (definitions count 0, enforced at the reference line);
+        # value rolls inside the body draw from the definition rng
+        # (template constants, not shared-stream draws).
+        before = len(self.errors)
+        self._body = {"name": name, "line": lineno, "template": [],
+                      "local": {}, "sink": []}
+        self._placeholder_sink = self._body["sink"]
+        self._def_rng = random.Random(0)
+        self._defining_name = name
+        self._defining_kind = "block"
+        self._defining = name
+        self._cap_suspended = True
+        for blineno, braw in body:
+            btokens = [(m.group(0), m.start() + 1)
+                       for m in TOKEN_RE.finditer(braw)]
+            if not btokens:
+                continue
+            try:
+                layer = self._parse_line(btokens, blineno, stack)
+            except DslError as e:
+                self.errors.append(e)
+                continue
+            if layer is None:
+                continue
+            if layer.name:
+                if (layer.name in self._body["local"]
+                        or layer.name in self.named
+                        or layer.name in self.blocks
+                        or layer.name in self.aliases):
+                    self.errors.append(DslError(
+                        f"name {layer.name!r} is already defined",
+                        blineno, 1))
+                    continue
+                self._body["local"][layer.name] = layer
+            self._body["template"].append(layer)
+        template = self._body["template"]
+        sink = self._body["sink"]
+        body_ok = len(self.errors) == before and template
+        self._body = None
+        self._placeholder_sink = None
+        self._def_rng = None
+        self._defining_name = None
+        self._defining_kind = None
+        self._defining = None
+        self._cap_suspended = False
+        if not body_ok:
+            # the errors are already recorded; a broken block is
+            # not registered, so nothing can reference it.
+            return
+        header = raw_header.rstrip()
+        text = "\n".join([header]
+                         + [raw for _n, raw in body] + ["}"])
+        self.blocks[name] = BlockDef(name, template, sink, lineno, text)
+        self.definitions.append({"kind": "block", "name": name,
+                                 "line": lineno, "text": text})
+
+    def _parse_alias(self, tokens, lineno, raw):
+        """tokens[0] is 'alias'. `alias <name> <effect> <param>
+        <value-or-?> ...` — one real effect, local to the file.
+        returns the AliasDef, or None (errors recorded)."""
+        if len(tokens) < 3:
+            self.errors.append(DslError(
+                "alias needs a name and an effect after it, "
+                "e.g. alias softblur blur mode gaussian radius ?",
+                lineno, tokens[0][1]))
+            return None
+        name, ncol = tokens[1]
+        if not NAME_RE.match(name):
+            self.errors.append(DslError(
+                f"alias name {name!r} must be lowercase letters/digits/_/-, "
+                f"start with a letter or digit, max 64 chars",
+                lineno, ncol))
+            return None
+        effect, ecol = tokens[2]
+        if effect not in EFFECTS:
+            sugg = _suggest(effect, EFFECTS)
+            msg = f"alias {name} must wrap an effect, got {effect!r}"
+            if sugg:
+                msg += f"; did you mean `{sugg}`?"
+            self.errors.append(DslError(msg, lineno, ecol))
+            return None
+        if (name in self.named or name in self.blocks
+                or name in self.aliases):
+            self.errors.append(DslError(
+                f"name {name!r} is already defined", lineno, ncol))
+            return None
+        specs = _effect_params(effect)
+        params = {}
+        sink = []
+        self._placeholder_sink = sink
+        self._def_rng = random.Random(0)
+        self._defining_name = name
+        self._defining_kind = "alias"
+        before = len(self.errors)
+        i = 3
+        try:
+            while i < len(tokens):
+                tok, col = tokens[i]
+                if tok in ("fade", "blend", "as"):
+                    raise DslError(
+                        f"unexpected {tok!r} in an alias definition — "
+                        f"an alias is one effect with its parameters",
+                        lineno, col)
+                if tok not in specs:
+                    sugg = _suggest(tok, specs)
+                    msg = (f"unknown parameter {tok!r} on {effect} — "
+                           f"expected one of {', '.join(sorted(specs))}")
+                    if sugg:
+                        msg += f"; did you mean `{sugg}`?"
+                    raise DslError(msg, lineno, col)
+                if tok in params:
+                    raise DslError(
+                        f"parameter {tok!r} appears twice in alias {name}",
+                        lineno, col)
+                if i + 1 >= len(tokens):
+                    raise DslError(
+                        f"parameter {tok!r} needs a value after it",
+                        lineno, col)
+                vtok, vcol = tokens[i + 1]
+                if vtok == "_":
+                    raise DslError("'_' is not a placeholder — use '?'",
+                                   lineno, vcol)
+                if vtok.startswith("?"):
+                    ph = _placeholder_name(vtok)
+                    if ph is None and vtok != "?":
+                        raise DslError(
+                            f"invalid placeholder {vtok!r} — a placeholder "
+                            f"is `?` or `?name`, lowercase letters/digits/_/-",
+                            lineno, vcol)
+                    idx = self._register_placeholder(
+                        ph, effect, tok, specs[tok], lineno, vcol)
+                    params[tok] = ParamValue(vtok, Placeholder(ph, idx))
+                else:
+                    params[tok] = _parse_value(vtok, self._rng_for_values(), effect,
+                                               tok, specs[tok], lineno, vcol)
+                i += 2
+                # `palette <name> mode <mode>` — the mode word
+                # belongs to the palette just read.
+                if tok == "palette" and i < len(tokens) \
+                        and tokens[i][0] == "mode":
+                    if i + 1 >= len(tokens):
+                        raise DslError(
+                            "mode needs a palette mode after it: "
+                            "ramp, density, second or bag",
+                            lineno, tokens[i][1])
+                    mtok, mcol = tokens[i + 1]
+                    modes = ["ramp", "density", "second", "bag"]
+                    if mtok.startswith("?"):
+                        ph = _placeholder_name(mtok)
+                        if ph is None and mtok != "?":
+                            raise DslError(
+                                f"invalid placeholder {mtok!r} — a "
+                                f"placeholder is `?` or `?name`",
+                                lineno, mcol)
+                        idx = self._register_placeholder(
+                            ph, effect, "palette_mode",
+                            {"type": "enum", "values": modes}, lineno, mcol)
+                        params["palette_mode"] = ParamValue(
+                            mtok, Placeholder(ph, idx))
+                    elif mtok not in modes:
+                        sugg = _suggest(mtok, modes)
+                        msg = (f"palette mode must be one of "
+                               f"{', '.join(modes)}, got {mtok!r}")
+                        if sugg:
+                            msg += f"; did you mean `{sugg}`?"
+                        raise DslError(msg, lineno, mcol)
+                    else:
+                        if "palette_mode" in params:
+                            raise DslError(
+                                "palette mode given twice in alias "
+                                f"{name}", lineno, tokens[i][1])
+                        params["palette_mode"] = ParamValue(mtok, mtok)
+                    i += 2
+        except DslError as e:
+            self.errors.append(e)
+        self._placeholder_sink = None
+        self._def_rng = None
+        self._defining_name = None
+        self._defining_kind = None
+        if len(self.errors) != before:
+            return None
+        alias = AliasDef(name, effect, params, sink, lineno, raw)
+        self.aliases[name] = alias
+        self.definitions.append({"kind": "alias", "name": name,
+                                 "line": lineno, "text": raw})
+        return alias
+
+    def _parse_fade_ctx(self, tokens, i, lineno):
+        """_parse_fade, plus a `?` opacity inside a definition —
+        a placeholder of the enclosing block, for the blend
+        opacity (spec §1.3: a placeholder may sit in any value
+        slot, including blend opacity on an inner line's fade).
+        the placeholder's descriptor names the parameter
+        "blend opacity" so a filled value is range-checked 0–1."""
+        if i + 2 < len(tokens) and tokens[i + 2][0] not in ("as",):
+            otok, ocol = tokens[i + 2]
+            if otok.startswith("?"):
+                if self._placeholder_sink is None:
+                    raise DslError(
+                        f"{otok!r} is a placeholder — it can only appear "
+                        f"inside a block or alias definition",
+                        lineno, ocol)
+                ph = _placeholder_name(otok)
+                if ph is None and otok != "?":
+                    raise DslError(
+                        f"invalid placeholder {otok!r} — a placeholder "
+                        f"is `?` or `?name`, lowercase letters/digits/_/-",
+                        lineno, ocol)
+                idx = self._register_placeholder(
+                    ph, None, "blend opacity", {"type": "float"},
+                    lineno, ocol)
+                # _parse_fade cannot take a `?` opacity, so parse
+                # the blend name here and return the placeholder.
+                blend, bcol = tokens[i + 1]
+                if blend not in BLENDS:
+                    sugg = _suggest(blend, BLENDS)
+                    msg = (f"unknown blend {blend!r} — expected one of "
+                           f"{', '.join(sorted(BLENDS))}")
+                    if sugg:
+                        msg += f"; did you mean `{sugg}`?"
+                    raise DslError(msg, lineno, bcol)
+                return blend, ParamValue(otok, Placeholder(ph, idx)), i + 3
+        return _parse_fade(tokens, i, lineno)
+
+    def _resolve_fill(self, desc, tok, lineno, col, owner):
+        """validate one filled value against the placeholder's
+        parameter (effect/param/spec from the descriptor) and
+        return its ParamValue. ranges roll from the shared rng.
+        owner is the block/alias name, so errors read e.g.
+        `celshade threshold is 150%, outside its range 0.0 to 1.0`."""
+        param = desc["param"]
+        if param == "blend opacity":
+            value = _parse_number(tok, f"{owner} blend opacity", lineno,
+                                  col, BLEND_OPACITY_RANGE,
+                                  allow_px=False,
+                                  plain_range=BLEND_OPACITY_RANGE)
+            if isinstance(value, str):
+                raise DslError(f"invalid blend opacity: {tok!r}",
+                               lineno, col)
+            return ParamValue(tok, value)
+        spec = desc["spec"]
+        ptype = (spec or {}).get("type", "unknown")
+        if ptype == "enum" and param != "palette":
+            values = (spec or {}).get("values") or []
+            if values and tok not in values:
+                sugg = _suggest(tok, values)
+                msg = (f"{owner} {param} must be one of "
+                       f"{', '.join(values)}, got {tok!r}")
+                if sugg:
+                    msg += f"; did you mean `{sugg}`?"
+                raise DslError(msg, lineno, col)
+        return _parse_value(tok, self._rng_for_values(), desc["effect"], param, spec,
+                            lineno, col, display=f"{owner} {param}")
+
+    def _fill_args(self, placeholders, args, lineno, name_col, owner):
+        """assign the raw argument tokens on a block/alias reference
+        line to the definition's placeholders. returns a dict:
+        placeholder index -> (token, col) for a literal value, or
+        (Placeholder, col) for a `?` token passed through from an
+        enclosing definition. positional in definition order, or
+        `name value` pairs — the name is the placeholder's name
+        or, when that is unambiguous, its parameter name. the
+        caller validates the filled values (see _resolve_fill)."""
+        in_definition = self._placeholder_sink is not None
+        # pair-name -> placeholder index. a name that matches more
+        # than one placeholder (the same parameter name twice) is
+        # ambiguous and errors at the use site.
+        by_name = {}
+        ambiguous = set()
+        for idx, d in enumerate(placeholders):
+            cands = ([d["name"]] if d["name"] is not None else []) \
+                + [d["param"]]
+            for cand in cands:
+                if cand in by_name and by_name[cand] != idx:
+                    ambiguous.add(cand)
+                by_name.setdefault(cand, idx)
+        # total values on the line (a named pair counts once) — for
+        # the "takes n values, got m" error.
+        total_values = 0
+        _i = 0
+        while _i < len(args):
+            if args[_i][0] in by_name and _i + 1 < len(args):
+                total_values += 1
+                _i += 2
+            else:
+                total_values += 1
+                _i += 1
+        filled = {}
+        pos = 0
+        i = 0
+        while i < len(args):
+            tok, col = args[i]
+            if tok == "->":
+                raise DslError("unexpected token '->'", lineno, col)
+            if tok.startswith("?"):
+                ph = _placeholder_name(tok)
+                if ph is None and tok != "?":
+                    raise DslError(
+                        f"invalid placeholder {tok!r} — a placeholder "
+                        f"is `?` or `?name`, lowercase letters/digits/_/-",
+                        lineno, col)
+                if not in_definition:
+                    raise DslError(
+                        f"{tok!r} is a placeholder — it can only appear "
+                        f"inside a block or alias definition",
+                        lineno, col)
+                # a placeholder value fills the next unfilled
+                # placeholder, positionally; the placeholder it
+                # names belongs to the enclosing definition.
+                while pos < len(placeholders) and pos in filled:
+                    pos += 1
+                if pos >= len(placeholders):
+                    raise DslError(
+                        f"{owner} takes {len(placeholders)} values, "
+                        f"got {total_values}", lineno, name_col)
+                idx = self._register_placeholder(
+                    ph, placeholders[pos]["effect"],
+                    placeholders[pos]["param"],
+                    placeholders[pos]["spec"], lineno, col)
+                filled[pos] = (Placeholder(ph, idx), col)
+                pos += 1
+                i += 1
+                continue
+            if tok in by_name:
+                if tok in ambiguous:
+                    raise DslError(
+                        f"placeholder {tok!r} of {owner} is ambiguous — "
+                        f"it fills more than one value",
+                        lineno, col)
+                idx = by_name[tok]
+                if idx in filled:
+                    pname = placeholders[idx]["name"]
+                    if pname:
+                        shown = f"?{pname}"
+                    else:
+                        shown = f"? for {placeholders[idx]['param']}"
+                    raise DslError(
+                        f"placeholder {shown} of {owner} is filled twice",
+                        lineno, col)
+                if i + 1 >= len(args):
+                    raise DslError(
+                        f"placeholder ?{tok} of {owner} needs a value "
+                        f"after it", lineno, col)
+                filled[idx] = (args[i + 1][0], args[i + 1][1])
+                i += 2
+                continue
+            # positional: the next unfilled placeholder, in order.
+            # a token that cannot be a value for it must be a name
+            # the definition does not have.
+            while pos < len(placeholders) and pos in filled:
+                pos += 1
+            if pos >= len(placeholders):
+                raise DslError(
+                    f"{owner} takes {len(placeholders)} values, "
+                    f"got {total_values}", lineno, name_col)
+            spec = placeholders[pos]["spec"]
+            if not _token_plausible_for(tok, spec):
+                sugg = _suggest(tok, list(by_name))
+                msg = f"{owner} has no placeholder called {tok}"
+                if sugg:
+                    msg += f"; did you mean `{sugg}`?"
+                raise DslError(msg, lineno, col)
+            filled[pos] = (tok, col)
+            pos += 1
+            i += 1
+        for idx, d in enumerate(placeholders):
+            if idx not in filled:
+                pname = d["name"]
+                shown = f"?{pname}" if pname else "?"
+                raise DslError(
+                    f"{owner} needs a value for {d['param']} "
+                    f"(placeholder {shown})", lineno, name_col)
+        return filled
+
+    def _substitute_layer(self, layer, fills, lineno, col):
+        """a copy of a template effect layer with its placeholders
+        filled from fills (placeholder index -> ParamValue, already
+        validated) and its ranges re-rolled from the shared rng,
+        so a block used twice rolls differently. the copy is
+        unnamed — a template layer's name is only for use inside
+        its own block."""
+        params = {}
+        for name, pv in layer.params.items():
+            if isinstance(pv.value, Placeholder):
+                params[name] = fills[pv.value.index]
+            elif ".." in pv.raw:
+                # a range re-rolls at each expansion, in flattened
+                # order — the value the definition rolled is only a
+                # stand-in for the range.
+                spec = _effect_params(layer.effect).get(name) or {}
+                params[name] = _parse_value(
+                    pv.raw, self.rng, layer.effect, name, spec,
+                    lineno, col)
+            else:
+                params[name] = pv
+        fade_opacity = layer.fade_opacity
+        if isinstance(fade_opacity, ParamValue) \
+                and isinstance(fade_opacity.value, Placeholder):
+            fade_opacity = fills[fade_opacity.value.index]
+        return Layer(kind="effect", effect=layer.effect, params=params,
+                     name=None, fade_blend=layer.fade_blend,
+                     fade_opacity=fade_opacity,
+                     fade_word=layer.fade_word)
+
+    def _expand_template_layer(self, layer, fills, lineno, col,
+                               depth, expanding):
+        """expand one template layer (from a block body) into its
+        ops, filling placeholders from fills. lineno/col are the
+        reference line that triggered this expansion — errors
+        point at the use site."""
+        if layer.kind == "effect":
+            return [("fx", self._substitute_layer(layer, fills,
+                                                   lineno, col))]
+        if layer.kind == "use":
+            target = layer.expanded[0][1]
+            return [("fx", self._substitute_layer(target, fills,
+                                                   lineno, col))]
+        if layer.kind == "use_preset":
+            # concrete ops already (the sub-parser expanded them);
+            # a template's use-preset is shared across expansions.
+            return list(layer.expanded)
+        if layer.kind == "layer_ref":
+            target = layer.expanded[0][1]
+            copy = self._substitute_layer(target, fills, lineno, col)
+            if layer.fade_written:
+                copy.fade_blend = layer.fade_blend
+                copy.fade_opacity = layer.fade_opacity
+                copy.fade_word = layer.fade_word
+                if isinstance(copy.fade_opacity, ParamValue) \
+                        and isinstance(copy.fade_opacity.value,
+                                      Placeholder):
+                    copy.fade_opacity = fills[
+                        copy.fade_opacity.value.index]
+            return [("fx", copy)]
+        if layer.kind == "alias":
+            alias = self.aliases[layer.alias_name]
+            concrete = self._concrete_alias(alias, layer.arg_fills,
+                                            fills, lineno, col)
+            if layer.fade_written:
+                concrete.fade_blend = layer.fade_blend
+                concrete.fade_opacity = layer.fade_opacity
+                concrete.fade_word = layer.fade_word
+                if isinstance(concrete.fade_opacity, ParamValue) \
+                        and isinstance(concrete.fade_opacity.value,
+                                      Placeholder):
+                    concrete.fade_opacity = fills[
+                        concrete.fade_opacity.value.index]
+            return [("fx", concrete)]
+        if layer.kind == "block_ref":
+            inner = self.blocks[layer.block_name]
+            inner_fills = {}
+            for idx, (tok, tcol) in layer.arg_fills.items():
+                if isinstance(tok, Placeholder):
+                    inner_fills[idx] = fills[tok.index]
+                else:
+                    # a literal already validated at definition
+                    # time; keep its ParamValue.
+                    inner_fills[idx] = tok
+            fade_opacity = layer.fade_opacity
+            if isinstance(fade_opacity, ParamValue) \
+                    and isinstance(fade_opacity.value, Placeholder):
+                fade_opacity = fills[fade_opacity.value.index]
+            return self._expand_block(
+                inner, inner_fills, lineno, col, depth + 1, expanding,
+                layer.fade_blend,
+                fade_opacity.value if fade_opacity is not None else 1.0)
+        return []
+
+    def _concrete_alias(self, alias, arg_fills, fills, lineno, col):
+        """the concrete effect layer for an alias use. arg_fills
+        maps the alias's placeholder index -> (token, col) or
+        (Placeholder, col); fills maps the enclosing block's
+        placeholder index -> ParamValue (empty at the top level,
+        where arg_fills holds only literals)."""
+        params = {}
+        for name, pv in alias.params.items():
+            if isinstance(pv.value, Placeholder):
+                idx = pv.value.index
+                tok, _tcol = arg_fills[idx]
+                if isinstance(tok, Placeholder):
+                    params[name] = fills[tok.index]
+                else:
+                    params[name] = tok
+            else:
+                params[name] = pv
+        return Layer(kind="effect", effect=alias.effect, params=params,
+                     name=None)
+
+    def _expand_block(self, blockdef, fills, lineno, col, depth,
+                      expanding, fade_blend, fade_opacity_value):
+        """expand a block reference into its ops: ("enter",), the
+        inner layers in definition order, then ("exit", blend,
+        opacity). depth is the nesting depth of block references
+        (a top-level reference is 1, max 3); expanding is the
+        tuple of block names on the current expansion chain (a
+        cycle guard — define-before-use makes a cycle impossible
+        except by self-reference, which is caught at definition
+        time, but the guard stands)."""
+        if blockdef.name in expanding:
+            raise DslError(
+                f"block {blockdef.name} uses itself, directly or "
+                f"through other blocks", lineno, col)
+        if depth > MAX_PRESET_DEPTH:
+            raise DslError(
+                f"block references nest too deep (max {MAX_PRESET_DEPTH})",
+                lineno, col)
+        ops = [("enter",)]
+        for layer in blockdef.template:
+            ops.extend(self._expand_template_layer(
+                layer, fills, lineno, col, depth,
+                expanding + (blockdef.name,)))
+        ops.append(("exit", fade_blend, fade_opacity_value))
+        return ops
+
+    def _parse_reference(self, tokens, lineno, resolved, stack):
+        """a bare-name reference line: `celshade`, `celshade 30%`,
+        `celshade threshold 30% fade screen 50%`, `softblur radius 8`,
+        `grain fade overlay 40%`, `grain as copy`. resolved is the
+        (kind, object) from _lookup_name. inside a block body the
+        reference is validated but not expanded (the template keeps
+        it, with its arg_fills); at the top level it expands now."""
+        kind, target = resolved
+        name, ncol = tokens[0]
+        i = 1
+        args = []
+        while i < len(tokens):
+            tok, col = tokens[i]
+            if tok in ("fade", "blend", "as"):
+                break
+            if tok == "->":
+                raise DslError("unexpected token '->'", lineno, col)
+            args.append((tok, col))
+            i += 1
+        fade_blend = "normal"
+        fade_opacity = None
+        fade_word = "fade"
+        fade_written = False
+        if i < len(tokens) and tokens[i][0] in ("fade", "blend"):
+            fade_word = tokens[i][0]
+            fade_blend, fade_opacity, i = self._parse_fade_ctx(
+                tokens, i, lineno)
+            fade_written = True
+        as_name = None
+        if i < len(tokens) and tokens[i][0] == "as":
+            if i + 1 >= len(tokens):
+                raise DslError("as needs a layer name after it, "
+                               "e.g. as grain", lineno, tokens[i][1])
+            as_name = tokens[i + 1][0]
+            if not NAME_RE.match(as_name):
+                raise DslError(
+                    f"layer name {as_name!r} must be lowercase "
+                    f"letters/digits/_/-, start with a letter or digit, "
+                    f"max 64 chars", lineno, tokens[i + 1][1])
+            i += 2
+        if i < len(tokens):
+            raise DslError(
+                f"unexpected text after {name!r}: {tokens[i][0]!r}",
+                lineno, tokens[i][1])
+        if kind == "block":
+            if as_name is not None:
+                raise DslError(
+                    f"block {name} expands to many layers — it can't be "
+                    f"named as one layer with as {as_name}",
+                    lineno, ncol)
+            raw_fills = self._fill_args(target.placeholders, args,
+                                        lineno, ncol, name)
+            if self._body is not None:
+                # inside a definition: validate literal args now
+                # (errors point at this inner line); placeholder
+                # args stay as Placeholders for the outer use site.
+                arg_fills = {}
+                for idx, (tok, tcol) in raw_fills.items():
+                    if isinstance(tok, Placeholder):
+                        arg_fills[idx] = (tok, tcol)
+                    else:
+                        desc = target.placeholders[idx]
+                        arg_fills[idx] = (
+                            self._resolve_fill(desc, tok, lineno, tcol,
+                                               name), tcol)
+                return Layer(kind="block_ref", block_name=name,
+                             args=[t for t, _ in args],
+                             fade_blend=fade_blend,
+                             fade_opacity=fade_opacity,
+                             fade_word=fade_word,
+                             arg_fills=arg_fills,
+                             fade_written=fade_written)
+            # top level: validate the fills, then expand.
+            fills = {}
+            for idx, (tok, tcol) in raw_fills.items():
+                desc = target.placeholders[idx]
+                fills[idx] = self._resolve_fill(desc, tok, lineno,
+                                                tcol, name)
+            ops = self._expand_block(
+                target, fills, lineno, ncol, 1, (),
+                fade_blend,
+                fade_opacity.value if fade_opacity is not None else 1.0)
+            n = sum(1 for op in ops if op[0] == "fx")
+            self._check_cap(n, lineno, ncol)
+            return Layer(kind="block_ref", block_name=name,
+                         args=[t for t, _ in args],
+                         fade_blend=fade_blend,
+                         fade_opacity=fade_opacity,
+                         fade_word=fade_word,
+                         arg_fills={idx: (fills[idx], tcol)
+                                    for idx, (_t, tcol)
+                                    in raw_fills.items()},
+                         expanded=ops, fade_written=fade_written)
+        if kind == "alias":
+            raw_fills = self._fill_args(target.placeholders, args,
+                                        lineno, ncol, name)
+            if self._body is not None:
+                arg_fills = {}
+                for idx, (tok, tcol) in raw_fills.items():
+                    if isinstance(tok, Placeholder):
+                        arg_fills[idx] = (tok, tcol)
+                    else:
+                        desc = target.placeholders[idx]
+                        arg_fills[idx] = (
+                            self._resolve_fill(desc, tok, lineno, tcol,
+                                               name), tcol)
+                filled = {}
+                for idx, (pv, _c) in arg_fills.items():
+                    if isinstance(pv, ParamValue):
+                        desc = target.placeholders[idx]
+                        filled[desc["param"]] = pv
+                return Layer(kind="alias", alias_name=name,
+                             args=[t for t, _ in args], form="bare",
+                             params=filled, fade_blend=fade_blend,
+                             fade_opacity=fade_opacity,
+                             fade_word=fade_word, arg_fills=arg_fills,
+                             fade_written=fade_written)
+            fills = {}
+            for idx, (tok, tcol) in raw_fills.items():
+                desc = target.placeholders[idx]
+                fills[idx] = self._resolve_fill(desc, tok, lineno,
+                                                tcol, name)
+            arg_fills = {idx: (fills[idx], tcol)
+                         for idx, (_t, tcol) in raw_fills.items()}
+            concrete = self._concrete_alias(target, arg_fills, {},
+                                            lineno, ncol)
+            concrete.fade_blend = fade_blend
+            concrete.fade_opacity = fade_opacity
+            concrete.fade_word = fade_word
+            filled = {}
+            for idx, pv in fills.items():
+                desc = target.placeholders[idx]
+                filled[desc["param"]] = pv
+            self._check_cap(1, lineno, ncol)
+            return Layer(kind="alias", alias_name=name,
+                         args=[t for t, _ in args], form="bare",
+                         params=filled, fade_blend=fade_blend,
+                         fade_opacity=fade_opacity,
+                         fade_word=fade_word, arg_fills=arg_fills,
+                         expanded=[("fx", concrete)],
+                         fade_written=fade_written)
+        # a bare reference to a named layer: a copy, with the
+        # reference line's fade replacing the layer's own fade
+        # when one was written on the reference line.
+        target_layer = target
+        if self._body is not None:
+            return Layer(kind="layer_ref", use_name=name,
+                         fade_blend=fade_blend,
+                         fade_opacity=fade_opacity,
+                         fade_word=fade_word,
+                         expanded=[("fx", target_layer)],
+                         fade_written=fade_written, name=as_name)
+        copy = Layer(kind="effect", effect=target_layer.effect,
+                     params=dict(target_layer.params), name=None,
+                     fade_blend=target_layer.fade_blend,
+                     fade_opacity=target_layer.fade_opacity,
+                     fade_word=target_layer.fade_word)
+        if fade_written:
+            copy.fade_blend = fade_blend
+            copy.fade_opacity = fade_opacity
+            copy.fade_word = fade_word
+        self._check_cap(1, lineno, ncol)
+        return Layer(kind="layer_ref", use_name=name,
+                     fade_blend=fade_blend,
+                     fade_opacity=fade_opacity,
+                     fade_word=fade_word,
+                     expanded=[("fx", copy)],
+                     fade_written=fade_written, name=as_name)
 
     def _parse_use(self, tokens, lineno, stack):
         """tokens[0] is 'use'. returns a Layer of kind use/use_preset."""
@@ -477,9 +1461,12 @@ class _Parser:
             sub = _Parser(seed=0, preset_resolver=self.preset_resolver)
             # the nested preset resolves its own named layers in its
             # own namespace; its ranges roll from the same stream so
-            # the whole preset stays deterministic per seed.
-            sub.rng = self.rng
+            # the whole preset stays deterministic per seed. the
+            # cap suspension propagates: a preset inlined inside a
+            # block body is part of the definition, not a layer.
+            sub.rng = self._rng_for_values()
             sub.named = {}
+            sub._cap_suspended = self._cap_suspended
             sub.parse_text(text, stack + (name,))
             if sub.errors:
                 raise sub.errors[0]
@@ -488,28 +1475,174 @@ class _Parser:
                 expanded.extend(_flatten_layer(l))
             # inlined layers lose their names: the names were only
             # for use inside the preset, already resolved.
-            for l in expanded:
-                l.name = None
-            self._check_cap(len(expanded), lineno, col)
+            for op in expanded:
+                if op[0] == "fx":
+                    op[1].name = None
+            n = sum(1 for op in expanded if op[0] == "fx")
+            self._check_cap(n, lineno, col)
             return Layer(kind="use_preset", preset_name=name, expanded=expanded)
         name, col = tokens[1]
         if len(tokens) > 2:
             raise DslError(f"unexpected text after use {name!r}: {tokens[2][0]!r}",
                            lineno, tokens[2][1])
-        target = self.named.get(name)
-        if target is None:
-            sugg = _suggest(name, self.named)
+        resolved = self._lookup_name(name)
+        if resolved is None:
+            sugg = _suggest(name, self._all_names())
             msg = f"unknown layer {name!r} — define it first with as {name}"
             if sugg:
                 msg += f"; did you mean `{sugg}`?"
             raise DslError(msg, lineno, col)
+        kind, target = resolved
+        if kind in ("block", "alias"):
+            raise DslError(
+                f"{name!r} is a {kind} — write {name!r} on its own line, "
+                f"not use {name!r}", lineno, col)
         self._check_cap(1, lineno, col)
-        return Layer(kind="use", use_name=name, expanded=[target])
+        return Layer(kind="use", use_name=name,
+                     expanded=_flatten_layer(target))
+
+    def _parse_alias_layer(self, rest, i, alias_name, as_name, lineno,
+                           stack):
+        """`layer <alias> <param> <value> ... [fade ...] [as <name>]`
+        — the alias layer form. the param pairs fill the alias's
+        placeholders by parameter name; a parameter that is not a
+        placeholder of the alias is an error. inside a block body
+        the use is a template layer (expanded at the outer use
+        site); at the top level the concrete layer is built now."""
+        alias = self.aliases[alias_name]
+        specs = _effect_params(alias.effect)
+        ph_by_param = {}
+        for idx, d in enumerate(alias.placeholders):
+            ph_by_param[d["param"]] = idx
+        params = {}
+        arg_fills = {}
+        fade_blend = "normal"
+        fade_opacity = None
+        fade_word = "fade"
+        fade_written = False
+        seen_fade = False
+        name = as_name
+        while i < len(rest):
+            tok, col = rest[i]
+            if tok in ("fade", "blend"):
+                if seen_fade:
+                    raise DslError("blend/fade appears twice on one layer",
+                                   lineno, col)
+                seen_fade = True
+                fade_word = tok
+                fade_blend, fade_opacity, i = self._parse_fade_ctx(
+                    rest, i, lineno)
+                fade_written = True
+                continue
+            if tok == "as":
+                if i + 1 >= len(rest):
+                    raise DslError("as needs a layer name after it, "
+                                   "e.g. as grain", lineno, col)
+                name = rest[i + 1][0]
+                if not NAME_RE.match(name):
+                    raise DslError(
+                        f"layer name {name!r} must be lowercase "
+                        f"letters/digits/_/-, start with a letter or "
+                        f"digit, max 64 chars", lineno, rest[i + 1][1])
+                i += 2
+                continue
+            if tok not in ph_by_param:
+                sugg = _suggest(tok, list(ph_by_param))
+                msg = f"alias {alias_name} has no placeholder called {tok}"
+                if sugg:
+                    msg += f"; did you mean `{sugg}`?"
+                raise DslError(msg, lineno, col)
+            if tok not in specs:
+                sugg = _suggest(tok, specs)
+                msg = (f"unknown parameter {tok!r} on {alias.effect} — "
+                       f"expected one of {', '.join(sorted(specs))}")
+                if sugg:
+                    msg += f"; did you mean `{sugg}`?"
+                raise DslError(msg, lineno, col)
+            if tok in params:
+                raise DslError(f"parameter {tok!r} appears twice on one "
+                               f"layer", lineno, col)
+            if i + 1 >= len(rest) or rest[i + 1][0] in ("fade", "blend", "as"):
+                raise DslError(f"parameter {tok!r} needs a value after it",
+                               lineno, col)
+            vtok, vcol = rest[i + 1]
+            idx = ph_by_param[tok]
+            if vtok.startswith("?"):
+                if self._placeholder_sink is None:
+                    raise DslError(
+                        f"{vtok!r} is a placeholder — it can only appear "
+                        f"inside a block or alias definition",
+                        lineno, vcol)
+                ph = _placeholder_name(vtok)
+                if ph is None and vtok != "?":
+                    raise DslError(
+                        f"invalid placeholder {vtok!r} — a placeholder "
+                        f"is `?` or `?name`, lowercase letters/digits/_/-",
+                        lineno, vcol)
+                ph_idx = self._register_placeholder(
+                    ph, alias.effect, tok, specs[tok], lineno, vcol)
+                params[tok] = ParamValue(vtok, Placeholder(ph, ph_idx))
+                arg_fills[idx] = (Placeholder(ph, ph_idx), vcol)
+            else:
+                desc = alias.placeholders[idx]
+                pv = self._resolve_fill(desc, vtok, lineno, vcol,
+                                        alias_name)
+                params[tok] = pv
+                arg_fills[idx] = (pv, vcol)
+            i += 2
+        for idx, d in enumerate(alias.placeholders):
+            if idx not in arg_fills:
+                pname = d["name"]
+                shown = f"?{pname}" if pname else "?"
+                raise DslError(
+                    f"{alias_name} needs a value for {d['param']} "
+                    f"(placeholder {shown})", lineno, rest[0][1])
+        if self._body is not None:
+            return Layer(kind="alias", alias_name=alias_name, args=None,
+                         form="layer", params=dict(params), name=name,
+                         fade_blend=fade_blend,
+                         fade_opacity=fade_opacity, fade_word=fade_word,
+                         arg_fills=arg_fills,
+                         fade_written=fade_written)
+        concrete_params = {}
+        for pname, pv in alias.params.items():
+            if isinstance(pv.value, Placeholder):
+                concrete_params[pname] = params[pname]
+            else:
+                concrete_params[pname] = pv
+        concrete = Layer(kind="effect", effect=alias.effect,
+                         params=concrete_params, name=None,
+                         fade_blend=fade_blend,
+                         fade_opacity=fade_opacity,
+                         fade_word=fade_word)
+        self._check_cap(1, lineno, rest[0][1])
+        return Layer(kind="alias", alias_name=alias_name, args=None,
+                     form="layer", params=dict(params), name=name,
+                     fade_blend=fade_blend, fade_opacity=fade_opacity,
+                     fade_word=fade_word, arg_fills=arg_fills,
+                     expanded=[("fx", concrete)],
+                     fade_written=fade_written)
 
     def _parse_line(self, tokens, lineno, stack):
         first, fcol = tokens[0]
         if first == "use":
             return self._parse_use(tokens, lineno, stack)
+        if first == "block":
+            # reached only inside a block body — parse_text routes
+            # top-level block headers to _parse_block.
+            raise DslError(
+                "block definitions live at the top level — move it out of "
+                f"{self._body['name'] if self._body else 'here'}",
+                lineno, fcol)
+        if first == "alias":
+            # reached only inside a block body — parse_text routes
+            # top-level alias lines to _parse_alias.
+            raise DslError(
+                "alias definitions live at the top level — move it out of "
+                f"{self._body['name'] if self._body else 'here'}",
+                lineno, fcol)
+        if first == "}":
+            raise DslError("} without a block to close", lineno, fcol)
         if first != "layer":
             # a bare effect name gets a pointer at the right shape,
             # not just a rejection — the most common mistake is
@@ -519,8 +1652,24 @@ class _Parser:
                     f"{first!r} is an effect — a layer line reads "
                     f"`layer {first} <param> <value> ...`",
                     lineno, fcol)
-            sugg = _suggest(first, list(EFFECTS) + ["layer", "use"])
-            msg = f"each line starts with `layer` or `use`, got {first!r}"
+            if first == self._defining:
+                raise DslError(
+                    f"block {first} uses itself, directly or through "
+                    f"other blocks", lineno, fcol)
+            resolved = self._lookup_name(first)
+            if resolved is not None:
+                return self._parse_reference(tokens, lineno, resolved,
+                                             stack)
+            sugg = _suggest(first, list(EFFECTS) + self._all_names()
+                            + ["layer", "use", "block", "alias"])
+            if sugg in ("layer", "use", "block", "alias"):
+                raise DslError(
+                    f"each line starts with `layer`, `use`, `block` or "
+                    f"`alias`, got {first!r}; did you mean `{sugg}`?",
+                    lineno, fcol)
+            msg = (f"unknown {first!r} — define it first with "
+                   f"block {first} {{ ... }}, alias {first} ..., or "
+                   f"layer ... as {first}")
             if sugg:
                 msg += f"; did you mean `{sugg}`?"
             raise DslError(msg, lineno, fcol)
@@ -531,9 +1680,14 @@ class _Parser:
         if rest[0][0] == "use":
             # `layer use <name>` — the use form with the keyword.
             return self._parse_use([("use", rest[0][1])] + rest[1:], lineno, stack)
+        if rest[0][0] in self.aliases:
+            # the alias layer form: `layer <alias> <param> <value> ...`
+            return self._parse_alias_layer(rest, 1, rest[0][0], None,
+                                           lineno, stack)
         name = None
         if (len(rest) >= 3 and rest[1][0] == "as"
-                and rest[2][0] in EFFECTS):
+                and (rest[2][0] in EFFECTS
+                     or rest[2][0] in self.aliases)):
             # name-first form: layer <name> as <effect> ...
             name = rest[0][0]
             effect = rest[2][0]
@@ -547,16 +1701,25 @@ class _Parser:
             effect = rest[0][0]
             i = 1
             if effect not in EFFECTS:
+                if effect in self.blocks:
+                    raise DslError(
+                        f"{effect!r} is a block — reference it by its "
+                        f"bare name, not as a layer", lineno, rest[0][1])
                 sugg = _suggest(effect, EFFECTS)
                 msg = f"unknown effect {effect!r} — expected one of {', '.join(sorted(EFFECTS))}"
                 if sugg:
                     msg += f"; did you mean `{sugg}`?"
                 raise DslError(msg, lineno, rest[0][1])
+        if effect in self.aliases:
+            # name-first alias form: layer <name> as <alias> ...
+            return self._parse_alias_layer(rest, i, effect, name,
+                                           lineno, stack)
         specs = _effect_params(effect)
         params = {}
         fade_blend = "normal"
         fade_opacity = None
         fade_word = "fade"
+        fade_written = False
         seen_fade = False
         while i < len(rest):
             tok, col = rest[i]
@@ -565,7 +1728,9 @@ class _Parser:
                     raise DslError("blend/fade appears twice on one layer", lineno, col)
                 seen_fade = True
                 fade_word = tok
-                fade_blend, fade_opacity, i = _parse_fade(rest, i, lineno)
+                fade_blend, fade_opacity, i = self._parse_fade_ctx(
+                    rest, i, lineno)
+                fade_written = True
                 continue
             if tok == "as":
                 if i + 1 >= len(rest):
@@ -580,6 +1745,8 @@ class _Parser:
                 i += 2
                 continue
             # a parameter: <name> <value>
+            if tok == "->":
+                raise DslError("unexpected token '->'", lineno, col)
             if tok not in specs:
                 sugg = _suggest(tok, specs)
                 msg = f"unknown parameter {tok!r} on {effect} — expected one of " \
@@ -596,17 +1763,38 @@ class _Parser:
             vtok, vcol = rest[i + 1]
             spec = specs[tok]
             ptype = spec.get("type", "unknown")
-            if ptype == "enum" and tok != "palette":
-                values = spec.get("values") or []
-                if values and vtok not in values:
-                    sugg = _suggest(vtok, values)
-                    msg = (f"{effect} {tok} must be one of {', '.join(values)}, "
-                           f"got {vtok!r}")
-                    if sugg:
-                        msg += f"; did you mean `{sugg}`?"
-                    raise DslError(msg, lineno, vcol)
-            params[tok] = _parse_value(vtok, self.rng, effect, tok, spec,
-                                       lineno, vcol)
+            if vtok == "_":
+                raise DslError("'_' is not a placeholder — use '?'",
+                               lineno, vcol)
+            if vtok.startswith("?"):
+                # a placeholder for this parameter, filled at the
+                # use site of the enclosing block/alias.
+                if self._placeholder_sink is None:
+                    raise DslError(
+                        f"{vtok!r} is a placeholder — it can only appear "
+                        f"inside a block or alias definition",
+                        lineno, vcol)
+                ph = _placeholder_name(vtok)
+                if ph is None and vtok != "?":
+                    raise DslError(
+                        f"invalid placeholder {vtok!r} — a placeholder "
+                        f"is `?` or `?name`, lowercase letters/digits/_/-",
+                        lineno, vcol)
+                idx = self._register_placeholder(ph, effect, tok, spec,
+                                                 lineno, vcol)
+                params[tok] = ParamValue(vtok, Placeholder(ph, idx))
+            else:
+                if ptype == "enum" and tok != "palette":
+                    values = spec.get("values") or []
+                    if values and vtok not in values:
+                        sugg = _suggest(vtok, values)
+                        msg = (f"{effect} {tok} must be one of {', '.join(values)}, "
+                               f"got {vtok!r}")
+                        if sugg:
+                            msg += f"; did you mean `{sugg}`?"
+                        raise DslError(msg, lineno, vcol)
+                params[tok] = _parse_value(vtok, self._rng_for_values(), effect, tok, spec,
+                                           lineno, vcol)
             i += 2
             # `palette <name> mode <mode>` — the mode word belongs to
             # the palette just read, not to a parameter of its own.
@@ -617,28 +1805,49 @@ class _Parser:
                                    lineno, rest[i][1])
                 mtok, mcol = rest[i + 1]
                 modes = ["ramp", "density", "second", "bag"]
-                if mtok not in modes:
+                if mtok.startswith("?"):
+                    if self._placeholder_sink is None:
+                        raise DslError(
+                            f"{mtok!r} is a placeholder — it can only "
+                            f"appear inside a block or alias definition",
+                            lineno, mcol)
+                    ph = _placeholder_name(mtok)
+                    if ph is None and mtok != "?":
+                        raise DslError(
+                            f"invalid placeholder {mtok!r} — a placeholder "
+                            f"is `?` or `?name`, lowercase letters/digits/_/-",
+                            lineno, mcol)
+                    idx = self._register_placeholder(
+                        ph, effect, "palette_mode",
+                        {"type": "enum", "values": modes}, lineno, mcol)
+                    params["palette_mode"] = ParamValue(
+                        mtok, Placeholder(ph, idx))
+                elif mtok not in modes:
                     sugg = _suggest(mtok, modes)
                     msg = (f"palette mode must be one of {', '.join(modes)}, "
                            f"got {mtok!r}")
                     if sugg:
                         msg += f"; did you mean `{sugg}`?"
                     raise DslError(msg, lineno, mcol)
-                if "palette_mode" in params:
-                    raise DslError("palette mode given twice on one layer",
-                                   lineno, rest[i][1])
-                params["palette_mode"] = ParamValue(mtok, mtok)
+                else:
+                    if "palette_mode" in params:
+                        raise DslError("palette mode given twice on one layer",
+                                       lineno, rest[i][1])
+                    params["palette_mode"] = ParamValue(mtok, mtok)
                 i += 2
         self._check_cap(1, lineno, fcol)
         return Layer(kind="effect", effect=effect, params=params, name=name,
                      fade_blend=fade_blend, fade_opacity=fade_opacity,
-                     fade_word=fade_word)
+                     fade_word=fade_word, fade_written=fade_written)
 
 
 def _flatten_layer(layer):
-    """expand one model layer into the effect layers it renders as."""
+    """expand one model layer into the render ops it renders as.
+    an op is ("fx", layer) for an effect layer, ("enter",) for a
+    block entry, ("exit", blend_name, opacity) for a block exit.
+    a use form's expanded already holds ops."""
     if layer.kind == "effect":
-        return [layer]
+        return [("fx", layer)]
     return list(layer.expanded)
 
 
@@ -658,6 +1867,16 @@ def parse_layers(text, seed=0, preset_resolver=None):
     return layers, parser.errors
 
 
+def parse_document(text, seed=0, preset_resolver=None):
+    """parse dsl text into (model layers, definitions, errors).
+    definitions is the ordered list of {"kind", "name", "line",
+    "text"} — block and alias definitions, in definition order.
+    parse_layers is the same parse without the definitions."""
+    parser = _Parser(seed=seed, preset_resolver=preset_resolver)
+    layers = parser.parse_text(text or "")
+    return layers, parser.definitions, parser.errors
+
+
 def compile_dsl(text, seed=0, history_depth=2, preset_resolver=None):
     """compile dsl text into a Pipeline. raises DslValidationError
     (a ValueError) carrying every error found, or ValueError on an
@@ -667,11 +1886,22 @@ def compile_dsl(text, seed=0, history_depth=2, preset_resolver=None):
     layers, errors = parse_layers(text, seed, preset_resolver)
     if errors:
         raise DslValidationError(errors)
-    flat = _flatten(layers)
-    if not flat:
+    ops = _flatten(layers)
+    if not ops:
         raise ValueError("no layers: dsl is only blank lines / comments")
     steps = []
-    for layer in flat:
+    for op in ops:
+        if op[0] == "enter":
+            steps.append(("enter",))
+            continue
+        if op[0] == "exit":
+            _, blend_name, opacity = op
+            blend_cls = BLENDS.get(blend_name or "normal")
+            if blend_cls is None:
+                raise ValueError(f"unknown blend {blend_name!r}")
+            steps.append(("exit", blend_cls(opacity=opacity)))
+            continue
+        layer = op[1]
         kwargs = {k: pv.value for k, pv in layer.params.items()}
         try:
             fx = EFFECTS[layer.effect](**kwargs)
@@ -681,29 +1911,83 @@ def compile_dsl(text, seed=0, history_depth=2, preset_resolver=None):
         if blend_cls is None:
             raise ValueError(f"unknown blend {layer.fade_blend!r}")
         blend = blend_cls(opacity=layer.fade_value)
-        steps.append((fx, blend))
+        steps.append(("fx", fx, blend))
     return Pipeline(steps, seed=seed, history_depth=history_depth)
 
 
 def count_layers(text):
     """how many layer lines the text has (use lines count once here;
-    the parser enforces the 20 cap after expansion)."""
+    the parser enforces the 20 cap after expansion). block and
+    alias definitions count 0 — the header, the body lines, the
+    closing brace and alias definition lines are not layers."""
     n = 0
+    in_block = False
     for line in (text or "").splitlines():
-        line = line.strip()
-        if line and not line.startswith("#"):
-            n += 1
+        s = line.strip()
+        if not s or s.startswith("#"):
+            continue
+        if in_block:
+            if s == "}":
+                in_block = False
+            continue
+        if s.startswith("block ") and s.endswith("{"):
+            in_block = True
+            continue
+        if s.startswith("alias "):
+            continue
+        n += 1
     return n
 
 
 def serialize_layer(layer):
     """one model layer back to dsl text. values are written exactly
     as the user wrote them (50% stays 50%, 1/2 stays 1/2); a layer
-    the graphical view built writes its values plainly."""
+    the graphical view built writes its values plainly. a reference
+    line's fade is written only when it was given on the line —
+    a missing fade means the referenced item's own fade applies."""
     if layer.kind == "use":
         return f"use {layer.use_name}"
     if layer.kind == "use_preset":
         return f"use preset {layer.preset_name}"
+    if layer.kind == "block_ref":
+        parts = [layer.block_name]
+        if layer.args:
+            parts.extend(layer.args)
+        if layer.fade_written:
+            parts.append(f"{layer.fade_word} {layer.fade_blend}")
+            if layer.fade_opacity is not None:
+                parts.append(layer.fade_opacity.raw)
+        return " ".join(parts)
+    if layer.kind == "alias":
+        if layer.form == "bare":
+            parts = [layer.alias_name]
+            if layer.args:
+                parts.extend(layer.args)
+        else:
+            parts = ["layer", layer.alias_name]
+            prev_was_palette = False
+            for name, pv in layer.params.items():
+                if name == "palette_mode" and prev_was_palette:
+                    parts.append(f"mode {pv.raw}")
+                else:
+                    parts.append(f"{name} {pv.raw}")
+                prev_was_palette = (name == "palette")
+        if layer.name:
+            parts.append(f"as {layer.name}")
+        if layer.fade_written:
+            parts.append(f"{layer.fade_word} {layer.fade_blend}")
+            if layer.fade_opacity is not None:
+                parts.append(layer.fade_opacity.raw)
+        return " ".join(parts)
+    if layer.kind == "layer_ref":
+        parts = [layer.use_name]
+        if layer.fade_written:
+            parts.append(f"{layer.fade_word} {layer.fade_blend}")
+            if layer.fade_opacity is not None:
+                parts.append(layer.fade_opacity.raw)
+        if layer.name:
+            parts.append(f"as {layer.name}")
+        return " ".join(parts)
     parts = ["layer", layer.effect]
     prev_was_palette = False
     for name, pv in layer.params.items():
@@ -715,7 +1999,8 @@ def serialize_layer(layer):
         prev_was_palette = (name == "palette")
     if layer.name:
         parts.append(f"as {layer.name}")
-    if layer.fade_blend != "normal" or layer.fade_opacity is not None:
+    if layer.fade_written or layer.fade_blend != "normal" \
+            or layer.fade_opacity is not None:
         parts.append(f"{layer.fade_word} {layer.fade_blend}")
         if layer.fade_opacity is not None:
             parts.append(layer.fade_opacity.raw)
@@ -726,3 +2011,16 @@ def serialize_layers(layers):
     """the model back to dsl text, one line per layer."""
     return "\n".join(serialize_layer(l) for l in layers) + (
         "\n" if layers else "")
+
+
+def serialize_document(layers, definitions):
+    """the model back to dsl text, definitions first (in
+    definition order, verbatim), then the layers. a document
+    that round-trips through parse_document keeps its
+    definitions."""
+    out = []
+    for d in definitions:
+        out.append(d["text"])
+    for layer in layers:
+        out.append(serialize_layer(layer))
+    return "\n".join(out) + ("\n" if out else "")

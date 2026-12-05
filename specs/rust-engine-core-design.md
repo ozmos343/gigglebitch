@@ -724,14 +724,12 @@ hard ones designed separately, unknown ones blocked on oz.
 
 ## 9. blocks in the Rust core
 
-blocks are coming. oz approved the blocks + aliases spec and
+blocks are built. oz approved the blocks + aliases spec and
 build Dec 5, 2026 01:13 CST; the spec
-(`specs/blocks-aliases-design.md`) is being written in parallel
-and **had not landed when this doc was written** — the Rust
-core must be re-checked against it when it lands, in particular
-the exact block grammar, alias resolution order, and whether
-aliases expand before or after the snapshot push. what follows
-is the settled design as recorded in MEMORY.md (Dec 4–5, 2026),
+(`specs/blocks-aliases-design.md`) landed, and the Python
+implementation is live (Dec 5, 2026) — the re-check this section
+asked for is done, and the findings are below. what follows is
+the settled design as recorded in MEMORY.md (Dec 4–5, 2026),
 which the Rust port must implement.
 
 ### the semantics to port
@@ -799,15 +797,45 @@ if the future-exploration note (effects referencing the block
 base) is ever built, it arrives as a new, explicit mechanism —
 not by widening history.
 
-### 9.3 what the Rust core must not assume
+### 9.3 what the re-check found (Dec 5, 2026)
 
-the block grammar, the alias placeholder rules (`?` / `_`),
-and the exact expansion order are the blocks spec's job, not
-this doc's. if the spec lands with a different expansion order
-(e.g. aliases expanding after the snapshot push), the step-list
-shape in §2 changes accordingly — the snapshot stack itself
-does not. re-check this section against
-`specs/blocks-aliases-design.md` before the block port starts.
+the spec landed and the Python implementation is live, so the
+grammar, the alias placeholder rules (`?` / `_`), and the
+expansion order are settled — they are the blocks spec's job,
+and this doc defers to it. the findings:
+
+- **aliases expand before the snapshot push.** the Python
+  compiler resolves an alias to a concrete effect layer at
+  expansion time, so the Rust core never sees an alias — it
+  sees resolved effect steps. the step-list shape in §2 stands.
+- **the pseudo-op names are `enter` / `exit` in Python, not
+  `block_push` / `block_pop`.** same shape, different names:
+  `("enter",)` pushes the snapshot, `("exit", blend_name,
+  opacity)` pops the base and blends the group result back
+  with the reference line's blend. the Rust core may keep
+  `block_push` / `block_pop` as its own names — the mapping is
+  one-to-one — but the Python op names are `enter` / `exit`.
+- **history records the post-block-exit state.** the Python
+  pipeline records the accumulator after every effect step
+  **and** after every block exit, so `feedback` after a block
+  ghosts against the block's output, not the pre-block state.
+  §9.2's rule still holds inside a block (the base is never
+  pushed onto history; feedback inside a block reads the
+  previous layer's output within the block). the Rust core must
+  record the post-block-exit state the same way, or feedback
+  after a block will diverge from Python.
+- **the acceptance example renders in Python** (cel shading:
+  `edges` + `invert` + gaussian `blur`, exit blend
+  `soft_light 60%`, byte-identical on repeat at 1200px and
+  full res). the Rust port's acceptance is the same stack
+  rendering as a block — behavioural, not hash-equal, under
+  the no-compat rule.
+- **a block with a blend exit is not the flat stack with that
+  blend on the last layer.** the exit blends over the
+  pre-block snapshot (the original); the flat fade blends over
+  the running accumulator. the difference is the point of a
+  block, and the Rust port must preserve it — do not
+  "simplify" a block into a flat stack.
 
 ## 10. open questions
 

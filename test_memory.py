@@ -150,8 +150,8 @@ def main():
 
     # ---- lazy history: no history-using effect -> no history ----
     probe = Probe()
-    pipe = Pipeline([(Solid(0.2), Normal()), (Solid(0.8), Normal()),
-                     (probe, Normal())], seed=343)
+    pipe = Pipeline([("fx", Solid(0.2), Normal()), ("fx", Solid(0.8), Normal()),
+                     ("fx", probe, Normal())], seed=343)
     check("lazy history: needs_history False with no history-using effect",
           pipe.needs_history is False, "")
     start = np.full((48, 64, 3), 0.5, dtype=np.float32)
@@ -162,8 +162,8 @@ def main():
 
     # ---- lazy history: one history-using effect -> two entries ----
     probe_h = ProbeHist()
-    pipe = Pipeline([(Solid(0.2), Normal()), (Solid(0.8), Normal()),
-                     (probe_h, Normal())], seed=343)
+    pipe = Pipeline([("fx", Solid(0.2), Normal()), ("fx", Solid(0.8), Normal()),
+                     ("fx", probe_h, Normal())], seed=343)
     check("lazy history: needs_history True with a history-using effect",
           pipe.needs_history is True, "")
     pipe.run(Image.fromarray((start * 255).astype(np.uint8)))
@@ -191,8 +191,8 @@ def main():
     # the pipeline output is uint8, so 0.5 reads back as 127/255.
     from PIL import Image
     fb = FeedbackDecay(gens=1, decay=1.0, shift=0)
-    pipe = Pipeline([(Solid(0.2), Normal()), (Solid(0.8), Normal()),
-                     (fb, Normal())], seed=343)
+    pipe = Pipeline([("fx", Solid(0.2), Normal()), ("fx", Solid(0.8), Normal()),
+                     ("fx", fb, Normal())], seed=343)
     out = pipe.run(Image.fromarray((start * 255).astype(np.uint8)))
     mean = float(np.asarray(out, dtype=np.float32).mean() / 255)
     check("feedback: ghost source is the previous state (mean ~0.5, not ~0.8)",
@@ -200,7 +200,7 @@ def main():
 
     # ---- feedback: first step falls back to its own input ----
     fb0 = FeedbackDecay(gens=1, decay=1.0, shift=0)
-    pipe = Pipeline([(fb0, Normal())], seed=343)
+    pipe = Pipeline([("fx", fb0, Normal())], seed=343)
     img08 = Image.fromarray((np.full((48, 64, 3), 0.8, dtype=np.float32) * 255).astype(np.uint8))
     out = pipe.run(img08)
     mean = float(np.asarray(out, dtype=np.float32).mean() / 255)

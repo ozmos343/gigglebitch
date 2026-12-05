@@ -402,7 +402,7 @@ def _run(c, demo):
     # characters travel on palette_chars, not in the dsl text — set
     # them on the compiled effect exactly the way the api does, then run
     lit = compile_dsl('layer ascii palette inkblot cell 10 fade normal', 343)
-    lit.steps[0][0].palette_chars = " .#@"
+    lit.steps[0][1].palette_chars = " .#@"
     out_lit = lit.run(img)
     dense = compile_dsl('layer ascii palette dense cell 10 fade normal', 343)
     out_dense = dense.run(img)

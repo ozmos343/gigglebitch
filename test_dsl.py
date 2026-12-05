@@ -159,12 +159,12 @@ def main():
           a[:300])
     check("keyword names in autocomplete/suggestions",
           all(k in bot._dsl_all_names(reg) for k in
-              ["layer", "use", "as", "blend", "fade", "mode"]), "")
+              ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode"]), "")
     check("every answer under 2000 chars",
           all(len(bot._resolve_dsl_query(reg, q)) < 2000 for q in
               ["scanline", "ascii", "ghost_ascii", "fade", "syntax", "blends",
                "palettes", "detectors", "effects", "overlay", "wet_socks", "help",
-               "layer", "use", "as", "mode"]),
+               "layer", "use", "as", "block", "alias", "?", "mode"]),
           "")
 
     # ---- no old-format surface anywhere in docs or commands ----

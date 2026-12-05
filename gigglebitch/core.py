@@ -41,18 +41,63 @@ class Pipeline:
     # fix impossible; "depth 1 of look-back" is two entries in the
     # list.) with no history-using effect, history stays empty and no
     # snapshot is ever taken.
+    #
+    # steps are ops, not bare (fx, blend) pairs:
+    # - ("fx", fx, blend): run fx on the accumulator, blend the
+    #   result back with blend (the layer's fade).
+    # - ("enter",): a block entry — push a copy of the accumulator
+    #   onto the snapshot stack. the snapshot is a frozen copy
+    #   (~30 MB at 1920px), taken only while a block is open.
+    # - ("exit", blend): a block exit — pop the snapshot and blend
+    #   the accumulator back into it with blend (the reference
+    #   line's blend, the block's exit blend).
+    # the snapshot stack is separate from history: history is the
+    # depth-1 look-back for effects that read a previous state,
+    # snapshots are the per-open-block bases. history records the
+    # accumulator after every effect step and after every block
+    # exit. enter/exit ops take no rng and consume no index, so a
+    # block used twice rolls differently, like `use` today.
     def __init__(self, steps, seed=0, history_depth=2):
         self.steps = steps
         self.seed = seed
         self.history_depth = max(2, history_depth)
-        self.needs_history = any(fx.uses_history for fx, _ in steps)
+        self.needs_history = any(
+            fx.uses_history for op in steps if op[0] == "fx"
+            for fx in [op[1]])
+
+    def fx_steps(self):
+        """the ("fx", fx, blend) steps, in order — the steps that
+        read palettes, carry warnings, and do the pixel work."""
+        return [op for op in self.steps if op[0] == "fx"]
 
     def run(self, img):
         acc = np.asarray(img.convert("RGB"), dtype=np.float32) / 255
         history = [acc] if self.needs_history else []
-        for i, (fx, blend) in enumerate(self.steps):
+        snapshots = []
+        fx_index = 0
+        for op in self.steps:
+            tag = op[0]
+            if tag == "enter":
+                # a frozen copy of the canvas as it was before the
+                # block started — the block's base.
+                snapshots.append(acc.copy())
+                continue
+            if tag == "exit":
+                _tag, blend = op
+                if not snapshots:
+                    raise ValueError("block exit with no open block")
+                base = snapshots.pop()
+                acc = blend(base, acc)
+                if self.needs_history:
+                    history.append(acc)
+                    if len(history) > self.history_depth:
+                        history.pop(0)
+                continue
+            _tag, fx, blend = op
             # Compute a stable seed for this step
-            rng = random.Random(hash((self.seed, i, fx.name)) & 0xffffffff)
+            rng = random.Random(hash((self.seed, fx_index, fx.name))
+                                & 0xffffffff)
+            fx_index += 1
             new = fx.apply(acc, rng, history=history)
             new = fit_array(np.clip(new, 0, 1), acc.shape[:2])
             acc = blend(acc, new)
