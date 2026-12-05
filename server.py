@@ -71,7 +71,9 @@ from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import regist
 from gigglebitch.blend import BLENDS as _BLENDS
 from gigglebitch.core import DETECTORS as _DETECTORS
 from gigglebitch.core import EFFECTS as _EFFECTS
-from gigglebitch.dsl import DslValidationError, compile_dsl, parse_layers, serialize_layers
+from gigglebitch.dsl import (DslValidationError, compile_dsl, count_layers,
+                             parse_document, parse_layers,
+                             serialize_document, serialize_layers)
 from gigglebitch.presets import PRESETS
 
 import store as _store
@@ -137,12 +139,10 @@ app.add_middleware(
 
 # ---------- shared helpers ----------
 
-def count_layers(dsl_text: str) -> int:
-    return sum(
-        1
-        for line in dsl_text.splitlines()
-        if line.strip() and not line.strip().startswith("#")
-    )
+# count_layers is the dsl's own counter: block and alias definitions
+# count 0, reference lines count 1 (the parser enforces the 20 cap
+# after expansion). imported, not re-implemented, so the cap
+# pre-check and the parser can never disagree.
 
 
 # ---------- custom palettes ----------
@@ -186,7 +186,7 @@ def resolve_palettes(pipeline, user_id: str | None = None,
     dense, which must never leak through the api."""
     out = {}
     names = set()
-    for fx, _blend in pipeline.steps:
+    for _tag, fx, _blend in pipeline.fx_steps():
         palette = getattr(fx, "palette", None)
         if palette:
             names.add(palette)
@@ -214,7 +214,7 @@ def substitute_palette_chars(pipeline, palette_map: dict):
     only the fresh pipeline instance from this compile — the engine's
     global PALETTES dict is never touched. `random` is not in the map,
     so the engine still picks per render."""
-    for fx, _blend in pipeline.steps:
+    for _tag, fx, _blend in pipeline.fx_steps():
         palette = getattr(fx, "palette", None)
         if palette is not None and palette in palette_map:
             fx.palette_chars = palette_map[palette]["chars"]
@@ -228,7 +228,7 @@ def collect_dsl_warnings(pipeline) -> list:
     bag mode ignoring stochastic. the engine records them per effect
     step during the render; this gathers them for the response."""
     seen = []
-    for fx, _blend in getattr(pipeline, "steps", []):
+    for _tag, fx, _blend in pipeline.fx_steps():
         for w in getattr(fx, "last_palette_warnings", []) or []:
             if w not in seen:
                 seen.append(w)
@@ -651,12 +651,13 @@ def validate_dsl_endpoint(body: ValidateDslRequest):
     except ValueError as e:
         return {"valid": False, "layers": 0, "errors": [str(e)],
                 "warnings": [], "normalized": None}
-    # the model, written back: what the parser understood, line for line.
-    model_layers, _errs = parse_layers(body.dsl, body.seed,
-                                       preset_resolver=_preset_resolver(user_id, guild_id))
+    # the model, written back: what the parser understood, line for
+    # line — definitions first (verbatim), then the layers.
+    model_layers, model_defs, _errs = parse_document(
+        body.dsl, body.seed, preset_resolver=_preset_resolver(user_id, guild_id))
     return {"valid": True, "layers": layers, "errors": [],
             "warnings": getattr(pipeline, "warnings", []) or [],
-            "normalized": serialize_layers(model_layers)}
+            "normalized": serialize_document(model_layers, model_defs)}
 
 
 class SavePresetRequest(BaseModel):
