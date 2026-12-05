@@ -122,8 +122,8 @@ try:
 
     r = client.get("/builder/primitives")
     reg = r.json()
-    check("GET /builder/primitives: 21 effects, 20 blends, 16 palettes",
-          r.status_code == 200 and len(reg.get("effects", [])) == 21
+    check("GET /builder/primitives: 29 effects, 20 blends, 16 palettes",
+          r.status_code == 200 and len(reg.get("effects", [])) == 29
           and len(reg.get("blends", [])) == 20
           and len(reg.get("palettes", [])) == 16,
           f"got {len(reg.get('effects', []))}/{len(reg.get('blends', []))}/"

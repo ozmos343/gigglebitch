@@ -4,7 +4,7 @@ usage:  .venv/bin/python test_api.py [base_url] [demo_image]
 defaults: http://127.0.0.1:8000, ~/workspace/vercel-apps/gigglebitch/assets/demo-tower.webp
 
 checks:
-  - /health ok, 77 presets (69 file + 8 builtin), 21 effects
+  - /health ok, 77 presets (69 file + 8 builtin), 29 effects
   - render demo image with 3 presets, png valid
   - same preset + seed twice -> byte-identical output
   - inline dsl render works
@@ -121,7 +121,7 @@ def main():
 
         r = c.get("/effects")
         effects = r.json().get("effects", []) if r.status_code == 200 else []
-        check("effects count == 21", len(effects) == 21, f"got {len(effects)}")
+        check("effects count == 29", len(effects) == 29, f"got {len(effects)}")
         check("blends == 20", len(r.json().get("blends", [])) == 20, str(r.json().get("blends")))
 
         rendered = {}

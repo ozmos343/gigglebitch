@@ -4,7 +4,7 @@ cel-shading acceptance stack (edges + invert + gaussian blur).
 
 checks:
   engine (in-process, numpy/Pillow):
-  - 21 effects total: blur, edges, invert present in EFFECTS
+  - 29 effects total: blur, edges, invert present in EFFECTS
   - blur: flat field is identity for all 4 modes (within uint8
     quantisation); box vs gaussian differ on a real image; motion
     smears along the angle and not across it (angle 0 washes vertical
@@ -17,7 +17,7 @@ checks:
     (max dev < 1e-9)
   - determinism: same seed twice gives identical bytes
   registry + parser:
-  - registry effects == engine effects (21), each new effect with a
+  - registry effects == engine effects (29), each new effect with a
     description and params with defaults/ranges
   - percent flags: edges threshold accepts %, blur radius and angle
     do not (radius is pixels, angle is degrees)
@@ -27,8 +27,8 @@ checks:
     is a 400 (radius is not a %-param); unknown mode / unknown param
     are errors naming the value
   api (own server on port 8006, isolated data dir, stub harness):
-  - GET /health and GET /effects list 21 effects; /builder/primitives
-    lists 21
+  - GET /health and GET /effects list 29 effects; /builder/primitives
+    lists 29
   - every blur mode and every edges mode renders 200 off a small
     test image; invert renders 200
   - cel-shading stack (edges sobel + invert + blur gaussian radius 8)
@@ -108,8 +108,8 @@ def _engine_checks():
     from gigglebitch.dsl import compile_dsl, parse_layers
     from gigglebitch.filters.glitch import Blur, EdgeDetect, Invert
 
-    check("engine: 21 effects (18 + blur, edges, invert)",
-          len(EFFECTS) == 21
+    check("engine: 29 effects (21 + 8 rust-only parity effects)",
+          len(EFFECTS) == 29
           and all(e in EFFECTS for e in ("blur", "edges", "invert")),
           f"got {len(EFFECTS)}")
     rng = random.Random(343)
@@ -226,7 +226,7 @@ def _engine_checks():
 
     # --- parser / registry ---
     reg = json.loads((HERE / "primitives.json").read_text(encoding="utf-8"))
-    check("registry: 21 effects", len(reg["effects"]) == 21,
+    check("registry: 29 effects", len(reg["effects"]) == 29,
           f"got {len(reg['effects'])}")
     check("registry: effects match engine",
           {e["name"] for e in reg["effects"]} == set(EFFECTS),
@@ -323,8 +323,8 @@ def _api_checks(c):
     img = _test_image()
     tower = (HERE / "assets" / "demo-tower.webp").read_bytes()
     r = c.get("/health")
-    check("api: /health lists 21 effects",
-          r.status_code == 200 and r.json().get("effects") == 21, r.text[:200])
+    check("api: /health lists 29 effects",
+          r.status_code == 200 and r.json().get("effects") == 29, r.text[:200])
     r = c.get("/effects")
     names = [e["name"] for e in r.json().get("effects", [])]
     check("api: /effects lists blur, edges, invert",
@@ -332,8 +332,8 @@ def _api_checks(c):
           f"got {len(names)}")
     r = c.get("/builder/primitives")
     reg = r.json()
-    check("api: /builder/primitives lists 21 effects",
-          r.status_code == 200 and len(reg.get("effects", [])) == 21,
+    check("api: /builder/primitives lists 29 effects",
+          r.status_code == 200 and len(reg.get("effects", [])) == 29,
           f"got {len(reg.get('effects', []))}")
     for mode in ("gaussian", "box", "motion", "radial"):
         t0 = time.time()
