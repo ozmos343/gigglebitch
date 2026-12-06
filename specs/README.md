@@ -60,7 +60,12 @@ no invented params), and ends with open questions for oz.
   the braced form may span lines, commas inside braces are
   decorative, the blend after `}` needs no keyword, and the
   serialiser preserves whichever form a line was written in. the
-  mirror becomes span-based for braced layers. design only.
+  mirror becomes span-based for braced layers. design only,
+  open questions decided Dec 5, 2026 20:18 CST (new layers without
+  `layer`; builder flat-short / braced-long; bot answers both
+  `braces` and `{`; no bare values inside braces — braces are for
+  key-value pairing that scans vertically; serialiser probably
+  never normalises).
 
 ## how they relate
 

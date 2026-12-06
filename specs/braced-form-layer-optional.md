@@ -189,7 +189,11 @@ pairs are `name: value` — the colon is the separator, and it is
 required: `blur { radius 8 }` is an error naming the param and
 the missing colon (see §2.5). values are exactly the values the
 flat form takes: numbers, `%`, fractions, ranges (`..`), `px`,
-enums, booleans, `?` placeholders (§2.4).
+enums, booleans, `?` placeholders (§2.4). the point of the braces
+is key-value pairing that can be vertically scanned by someone
+trying to understand a preset (oz, Dec 5, 2026 20:18 CST) — every
+value inside braces has its key, which is why a bare value inside
+braces is not valid (§6, question 4).
 
 ### 2.2 commas
 
@@ -395,36 +399,27 @@ mirror becomes span-based for braced layers:
   keyworded, and they stay that way — no migration, no rewrite.
   a preset written in the braced form is stored as written.
 
-## 6. open questions
+## 6. open questions — decided Dec 5, 2026 20:18 CST
 
-1. **new layers: with or without `layer`?** recommended:
-   without — the panel and the builder write the shorter form,
-   and the keyword survives only where the writer wrote it or
-   where it disambiguates (§1.3). the alternative is the panel
-   keeps writing `layer` and only hand-written lines drop it,
-   which would make the new default invisible in the panel's own
-   output.
-2. **which form does the builder model default to?**
-   recommended: flat for short layers, braced for layers with
-   three or more params — the braced form earns its keep on long
-   lists and is noise on short ones. the alternative is the model
-   always writes flat unless asked, which keeps the model's
-   output uniform but never exercises the form oz asked for.
-3. **the bot query word for braces**: `query:{` is the literal
-   token, `query:braces` reads better. recommended: both answer,
-   `braces` documented.
+1. **new layers: with or without `layer`?** decided: without —
+   the panel and the builder write the shorter form, and the
+   keyword survives only where the writer wrote it or where it
+   disambiguates (§1.3).
+2. **which form does the builder model default to?** decided:
+   flat for short layers, braced for layers with three or more
+   params.
+3. **the bot query word for braces**: decided: both answer —
+   `query:{` and `query:braces`, `braces` documented.
 4. **single-param bare values inside braces** (batch item 4
-   interaction): if the bare form lands — `layer pixelate 12`
-   — does `pixelate { 12 }` work too? recommended: yes, for
-   consistency — the bare value fills the single param wherever
-   the param would be written. but item 4 itself is undecided
-   (does the bare form apply when the single param is an enum?),
-   so this rides on that decision, not this spec.
-5. **should the serialiser ever normalise?** recommended: no —
-   §3 is the rule, the written form is preserved exactly. the
-   alternative is a "tidy" action that rewrites a preset into
-   one chosen form, which is a separate feature if anyone wants
-   it, not part of this change.
+   interaction): decided: **no** — `pixelate { 12 }` is not
+   valid. oz's principle: braces are specifically for key-value
+   pairing, in a way that can be vertically scanned easily by
+   someone trying to understand a preset. a bare value inside
+   braces defeats that purpose, so every value inside braces
+   must have its key. the flat bare form (`pixelate 12`) is a
+   separate question for item 4 and is unaffected by this.
+5. **should the serialiser ever normalise?** decided: probably
+   not — §3 is the rule, the written form is preserved exactly.
 
 ## implementation steps
 
