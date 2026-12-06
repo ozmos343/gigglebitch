@@ -63,10 +63,12 @@ run:  DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py
 import ast
 import difflib
 import io
+import logging
 import os
 import sys
 import time
 import urllib.parse
+import uuid
 from pathlib import Path
 
 import discord
@@ -83,6 +85,38 @@ GUILD_ID = os.environ.get("DISCORD_GUILD_ID")
 
 def _headers():
     return {"Authorization": f"Bearer {API_TOKEN}"} if API_TOKEN else {}
+
+
+# ---------- correlatable logging ----------
+# stdlib logging to stdout at INFO, one line per api call (method,
+# path, correlation id, duration, status or exception with
+# traceback). the bot used to print() only, and python block-buffers
+# stdout under systemd, so nothing ever reached the journal — the
+# Dec 6 "could not reach" failure left no trace at all. these lines
+# go to stdout AND the unit sets PYTHONUNBUFFERED=1, so they land in
+# the journal promptly. the api echoes the same rid in its own
+# journal lines (X-Request-ID), so a slow or failed turn is
+# co-located by grepping one id in both journals. never log headers
+# (they can carry the bearer token) or full message content.
+def _setup_logging() -> logging.Logger:
+    logger = logging.getLogger("gigglebitch.bot")
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stdout)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logger.addHandler(handler)
+    logger.propagate = False
+    return logger
+
+
+log = _setup_logging()
+
+
+def _new_request_id() -> str:
+    """one correlation id per user message / turn attempt, shared
+    with the api as X-Request-ID."""
+    return uuid.uuid4().hex[:12]
 
 
 def _api_error(r) -> str:
@@ -113,32 +147,66 @@ class GiggleBot(discord.Client):
             await self.tree.sync(guild=guild)
         else:
             await self.tree.sync()
-        print("synced slash commands")
+        log.info("synced slash commands")
 
     async def on_ready(self):
-        print(f"logged in as {self.user} (id {self.user.id if self.user else '?'})")
+        log.info("logged in as %s (id %s)", self.user,
+                 self.user.id if self.user else "?")
 
 
 bot = GiggleBot()
 
 
-async def _api_get(path: str, params: dict | None = None):
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        r = await client.get(f"{API_URL}{path}", params=params or {}, headers=_headers())
-        return r
+async def _api_get(path: str, params: dict | None = None, request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            r = await client.get(f"{API_URL}{path}", params=params or {},
+                                 headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        # full traceback in the journal — this is the text that was
+        # missing entirely on Dec 6 ("could not reach" with no cause).
+        log.exception("api GET %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api GET %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
-async def _api_post(path: str, json_body: dict | None = None, data=None, files=None):
-    async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
-        r = await client.post(f"{API_URL}{path}", json=json_body, data=data,
-                              files=files, headers=_headers())
-        return r
+async def _api_post(path: str, json_body: dict | None = None, data=None, files=None,
+                   request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=120, trust_env=False) as client:
+            r = await client.post(f"{API_URL}{path}", json=json_body, data=data,
+                                  files=files,
+                                  headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        log.exception("api POST %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api POST %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
-async def _api_delete(path: str, params: dict | None = None):
-    async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
-        r = await client.delete(f"{API_URL}{path}", params=params or {}, headers=_headers())
-        return r
+async def _api_delete(path: str, params: dict | None = None, request_id: str | None = None):
+    rid = request_id or _new_request_id()
+    t0 = time.monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=30, trust_env=False) as client:
+            r = await client.delete(f"{API_URL}{path}", params=params or {},
+                                    headers={**_headers(), "X-Request-ID": rid})
+    except Exception:
+        log.exception("api DELETE %s rid=%s failed after %.0fms",
+                      path, rid, (time.monotonic() - t0) * 1000)
+        raise
+    log.info("api DELETE %s rid=%s %s %.0fms", path, rid, r.status_code,
+             (time.monotonic() - t0) * 1000)
+    return r
 
 
 # ---------- dsl help: answers come from the live registry only ----------
@@ -196,11 +264,11 @@ _DSL_HELP_OVERVIEW = (
 )
 
 
-async def _get_registry():
+async def _get_registry(request_id: str | None = None):
     now = time.monotonic()
     if _REGISTRY_CACHE["data"] is not None and now - _REGISTRY_CACHE["at"] < _REGISTRY_TTL:
         return _REGISTRY_CACHE["data"]
-    r = await _api_get("/builder/primitives")
+    r = await _api_get("/builder/primitives", request_id=request_id)
     r.raise_for_status()
     reg = r.json()
     _REGISTRY_CACHE["data"] = reg
@@ -378,7 +446,7 @@ def _fmt_fade(reg):
     return "\n".join(lines)
 
 
-async def _get_custom_palettes(user_id=None, guild_id=None):
+async def _get_custom_palettes(user_id=None, guild_id=None, request_id: str | None = None):
     """resolved custom palettes for this caller: name -> {name, chars,
     source}. empty dict on any failure — the bot falls back to the
     shipped palettes only, never to an invented answer."""
@@ -388,7 +456,7 @@ async def _get_custom_palettes(user_id=None, guild_id=None):
     if guild_id:
         params["guild_id"] = str(guild_id)
     try:
-        r = await _api_get("/palettes", params)
+        r = await _api_get("/palettes", params, request_id=request_id)
         r.raise_for_status()
         out = {}
         for p in r.json().get("palettes", []):
@@ -1230,9 +1298,14 @@ async def on_message(message: discord.Message):
         return
     if not isinstance(message.channel, discord.Thread):
         return
+    # one correlation id per user message, sent on every api call
+    # this message triggers — the api logs the same rid, so the
+    # whole attempt is co-located across both journals.
+    rid = _new_request_id()
     # is this a builder thread? the api owns the session map, so ask it.
     try:
-        r = await _api_get(f"/builder/sessions/by-thread/{message.channel.id}")
+        r = await _api_get(f"/builder/sessions/by-thread/{message.channel.id}",
+                           request_id=rid)
     except Exception:
         return
     if r.status_code != 200:
@@ -1244,6 +1317,8 @@ async def on_message(message: discord.Message):
     if not text:
         return
     low = text.lower()
+    log.info("builder msg thread=%s user=%s rid=%s text=%.80s",
+             message.channel.id, message.author.id, rid, text.replace("\n", " "))
     body = {"user_id": str(message.author.id)}
     if low.startswith("save "):
         name = text[5:].strip().lower()
@@ -1252,13 +1327,14 @@ async def on_message(message: discord.Message):
             return
         try:
             r = await _api_post(f"/builder/sessions/{session['id']}/save",
-                                json_body={**body, "name": name})
+                                json_body={**body, "name": name}, request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         if r.status_code not in (200, 201):
             await message.channel.send(f"could not save that preset: {_api_error(r)}")
             return
+        log.info("builder save session=%s name=%s rid=%s", session["id"], name, rid)
         await message.channel.send(
             f"saved preset `{name}` as yours — use it with `/glitch preset:{name}`, "
             f"or share it with `/preset share {name}`.")
@@ -1272,20 +1348,24 @@ async def on_message(message: discord.Message):
         return
     if low == "reset":
         try:
-            r = await _api_post(f"/builder/sessions/{session['id']}/reset", json_body=body)
+            r = await _api_post(f"/builder/sessions/{session['id']}/reset", json_body=body,
+                                request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         if r.status_code != 200:
             await message.channel.send(f"could not reset: {_api_error(r)}")
             return
+        log.info("builder reset session=%s rid=%s", session["id"], rid)
         await message.channel.send("reset — clean slate. tell me what you want the preset to do.")
         return
     if low == "done":
         try:
-            await _api_post(f"/builder/sessions/{session['id']}/close", json_body=body)
+            await _api_post(f"/builder/sessions/{session['id']}/close", json_body=body,
+                            request_id=rid)
         except Exception:
             pass
+        log.info("builder done session=%s rid=%s", session["id"], rid)
         await message.channel.send("done — closing this build. the thread will archive.")
         try:
             await message.channel.edit(archived=True)
@@ -1297,12 +1377,12 @@ async def on_message(message: discord.Message):
         # it sits after the controls above so save / show dsl / reset /
         # done keep their existing precedence.
         try:
-            reg = await _get_registry()
+            reg = await _get_registry(request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
         guild_id = message.guild.id if getattr(message, "guild", None) else None
-        customs = await _get_custom_palettes(message.author.id, guild_id)
+        customs = await _get_custom_palettes(message.author.id, guild_id, request_id=rid)
         arg = text[4:].strip()
         await message.channel.send(_clip_reply(_resolve_dsl_query(reg, arg, customs)))
         return
@@ -1310,19 +1390,22 @@ async def on_message(message: discord.Message):
     async with message.channel.typing():
         try:
             r = await _api_post(f"/builder/sessions/{session['id']}/turn",
-                                json_body={**body, "message": text})
+                                json_body={**body, "message": text}, request_id=rid)
         except Exception as e:
             await message.channel.send(f"could not reach the gigglebitch api: {e}")
             return
     if r.status_code != 200:
+        log.info("turn rejected session=%s rid=%s status=%s: %s",
+                 session["id"], rid, r.status_code, _api_error(r)[:200])
         await message.channel.send(f"that turn did not work: {_api_error(r)}")
         return
     result = r.json()
     dsl = (result.get("dsl") or "").strip()
     model = result.get("model", "?")
     turns = result.get("turns", "?")
+    log.info("turn ok session=%s turns=%s model=%s rid=%s", session["id"], turns, model, rid)
     try:
-        pr = await _api_get(f"/builder/sessions/{session['id']}/preview")
+        pr = await _api_get(f"/builder/sessions/{session['id']}/preview", request_id=rid)
     except Exception:
         pr = None
     reply = f"turn {turns}/20 · model `{model}`\n```\n{dsl[:1800]}\n```"
@@ -1342,6 +1425,7 @@ def main():
         print("run: DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 python bot.py", file=sys.stderr)
         raise SystemExit(2)
     # token is never printed or logged anywhere in this file
+    log.info("bot starting api=%s", API_URL)
     bot.run(token)
 
 
