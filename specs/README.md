@@ -40,6 +40,27 @@ no invented params), and ends with open questions for oz.
   floats are unchecked while % is checked. proposal only — nothing applied.
   graphical controls. v1 stays forever; v2 presets carry a `version 2`
   first line; conversion is explicit and one-way.
+- [`render-session-token.md`](render-session-token.md) — render session
+  token: the web ide sends a per-tab session id with each render, and
+  the sidecar abandons the in-flight render (and drops the queued one)
+  when a new render arrives from the same session — latest wins per
+  session. no server-side debounce and no similarity check, both
+  discussed and rejected (oz, Dec 5, 2026 18:35 CST). design only,
+  **accepted by oz Dec 5, 2026 18:48 CST** — all 5 open questions
+  answered (per-tab; token on both `/render` and `/preview/stream`;
+  queued-job replacement for both; cancelled renders not visible
+  in the ide; single-slow-layer limit fine as is, evaluate later).
+  build starts on his word to queue it.
+- [`braced-form-layer-optional.md`](braced-form-layer-optional.md) —
+  the `layer` keyword becomes optional and filters can be written
+  in a braced, programmatic form (`blur { radius: 8 } normal 50%`).
+  both decided by oz Dec 5, 2026 (layer optional 18:49 CST; braced
+  form shape 15:18 CST, `as` clarified 18:53 CST, multi-line
+  allowed 18:54 CST, commas optional and worth it 19:18 CST).
+  the braced form may span lines, commas inside braces are
+  decorative, the blend after `}` needs no keyword, and the
+  serialiser preserves whichever form a line was written in. the
+  mirror becomes span-based for braced layers. design only.
 
 ## how they relate
 

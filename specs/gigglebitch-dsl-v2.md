@@ -326,16 +326,18 @@ finished by hand.
   view already renders slider + number input per parameter; the text
   view gets the same affordance inline — a value under the caret can
   be stepped with the arrow keys (up / down) or `+` / `-`.
-- the nudge step follows the written form, the playbook
-  `DslNumberSpan` precedent: the step unit is derived from how the
-  literal is written, not from its value.
+- the nudge step is fixed by kind, not by how the literal is written
+  (changed Dec 5, 2026 — the earlier "step follows the written form"
+  rule is superseded for decimals):
   - `50%` steps by 1 percentage point: 50 → 51. it does *not* step
     by 0.01 in fraction terms and re-render as `51%` by accident —
     percent points are the unit the user sees, so they are the unit
     that moves.
-  - `0.35` steps by 0.01 (10^-decimals: two decimal places, step
-    0.01). `2.4` steps by 0.1. `12` steps by 1.
-  - `1/2` steps by its denominator as written: `1/8` steps by 1/8.
+  - decimals step by a fixed 0.01 whatever the written precision:
+    `0.35` → 0.36, `2.4` → 2.41 (output keeps at least 2 decimal
+    places so the step shows). integers / px step by 1.
+  - fractions step the numerator ±1 and reduce to lowest terms:
+    `2/4` nudged up is `3/4`, nudged back down is `1/2`.
   - a modifier key (shift, DECIDED) multiplies the step by 10:
   shift-up on `50%` goes 50 → 60; shift-up on `0.35` goes 0.35 →
   0.45.
