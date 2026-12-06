@@ -3,8 +3,11 @@
 starts the gigglebitch-renderer binary on a test port, renders
 through it via run_pipeline with GIGGLE_RENDERER_URL set, and
 checks the hashes match in-process rust exactly, the /health mode
-reporting in each dispatch state, and the fallback chain
-(sidecar down -> in-process rust -> python).
+reporting in each dispatch state, the fallback chain
+(sidecar down -> in-process rust -> python), and that the api
+/health merges the sidecar's cancellation counters
+(renders_cancelled / previews_cancelled) — present and equal to
+the sidecar's own values when it is up, null when it is down.
 
 also checks the transport itself, with raw HTTP: the multipart
 request shape (negatives -> clean 400s), the oversized-body cap,
@@ -662,6 +665,12 @@ def main():
                   h.get("renderer", {}).get("sidecar", {}).get("configured") is True
                   and h.get("renderer", {}).get("sidecar", {}).get("available") is False,
                   str(h.get("renderer")))
+            # the counters are the sidecar's: with it down the
+            # api reports them null, and still answers /health.
+            check("api /health cancelled counters null (sidecar down)",
+                  h.get("renderer", {}).get("sidecar", {}).get("renders_cancelled") is None
+                  and h.get("renderer", {}).get("sidecar", {}).get("previews_cancelled") is None,
+                  str(h.get("renderer")))
             img = _tower()
             buf = io.BytesIO()
             img.save(buf, format="PNG")
@@ -698,6 +707,17 @@ def main():
                 check("api /health mode rust-sidecar",
                       h.get("renderer", {}).get("mode") == "rust-sidecar",
                       str(h.get("renderer")))
+                # the merged counters equal the sidecar's own
+                # /health values — the behaviour is observable
+                # through the api, not only on the box.
+                sh = httpx.get(SIDECAR_URL + "/health", timeout=5,
+                               trust_env=False).json()
+                check("api /health carries the sidecar cancelled counters",
+                      h.get("renderer", {}).get("sidecar", {}).get("renders_cancelled")
+                      == sh.get("renders_cancelled")
+                      and h.get("renderer", {}).get("sidecar", {}).get("previews_cancelled")
+                      == sh.get("previews_cancelled"),
+                      f"api={h.get('renderer')} sidecar={sh}")
                 img = _tower()
                 buf = io.BytesIO()
                 img.save(buf, format="PNG")
@@ -790,6 +810,13 @@ def main():
                 check("api same-session: sidecar renders_cancelled +1",
                       h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 1,
                       f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+                # and the api's merged counter moved with it.
+                h_api = httpx.get(API_BASE + "/health", timeout=5,
+                                  trust_env=False).json()
+                check("api same-session: api /health renders_cancelled tracks the sidecar",
+                      h_api.get("renderer", {}).get("sidecar", {}).get("renders_cancelled")
+                      == h1.get("renders_cancelled"),
+                      str(h_api.get("renderer")))
 
                 # same-session preview: two overlapping
                 # /preview/stream calls — the first stream ends
@@ -845,6 +872,12 @@ def main():
                 check("api same-session: sidecar previews_cancelled +1",
                       h1.get("previews_cancelled", 0) - h0.get("previews_cancelled", 0) == 1,
                       f"{h0.get('previews_cancelled')} -> {h1.get('previews_cancelled')}")
+                h_api = httpx.get(API_BASE + "/health", timeout=5,
+                                  trust_env=False).json()
+                check("api same-session: api /health previews_cancelled tracks the sidecar",
+                      h_api.get("renderer", {}).get("sidecar", {}).get("previews_cancelled")
+                      == h1.get("previews_cancelled"),
+                      str(h_api.get("renderer")))
             finally:
                 api.terminate()
                 api.wait(timeout=10)
