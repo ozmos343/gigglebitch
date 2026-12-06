@@ -168,7 +168,7 @@ def _init_schema(conn) -> None:
 
 
 def _count_layers(dsl_text: str) -> int:
-    """display count for a preset's listing: block and alias
+    """display count for a preset's listing: sub and alias
     definitions count 0, reference lines count 1 — the same rule
     the parser enforces. delegated to the dsl so the two can never
     disagree."""

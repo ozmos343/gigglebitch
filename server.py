@@ -207,7 +207,7 @@ app.add_middleware(
 
 # ---------- shared helpers ----------
 
-# count_layers is the dsl's own counter: block and alias definitions
+# count_layers is the dsl's own counter: sub and alias definitions
 # count 0, reference lines count 1 (the parser enforces the 20 cap
 # after expansion). imported, not re-implemented, so the cap
 # pre-check and the parser can never disagree.
@@ -335,8 +335,11 @@ def validate_dsl(dsl_text: str, seed: int, user_id: str | None = None,
     layers = count_layers(dsl_text)
     if layers > MAX_LAYERS:
         raise ValueError(f"{layers} layers, max is {MAX_LAYERS}")
-    if layers == 0:
-        raise ValueError("no layers: dsl is only blank lines / comments")
+    # no layers==0 guard here: compile_dsl raises "no layers" for a
+    # definitions-only file itself, and parsing first means a
+    # definition-only file with a bad definition (a cyclic sub, a
+    # required+default contradiction) reports the real error with
+    # its line:col instead of a misleading "no layers".
     try:
         pipeline = compile_dsl(dsl_text, seed,
                                preset_resolver=_preset_resolver(user_id, guild_id))
