@@ -184,6 +184,9 @@ decided while answering §8 (Dec 5, 2026 21:47 CST):
   option — one history list, at most 2 frames; scoping it
   would hold a saved history per open sub.
 - **`block` removal, no deprecation.** nobody used blocks.
+- **cycles are a compile-time error, even when unused.** a
+  cycle fires at definition time, not at expansion — a preset
+  file is either fully valid or not.
 
 ## 1. the grammar
 
@@ -580,7 +583,15 @@ shared `rng` stream as today, in flattened order.
   other subs` at the reference line inside the definition
   that closes the cycle. detected at definition time via a
   definition stack, the same shape as the preset cycle guard
-  (`stack` in `_Parser._parse_use`).
+  (`stack` in `_Parser._parse_use`). **DECISION — this is a
+  compile-time error (oz, Dec 5, 2026 21:52 CST): it fires at
+  definition time even when neither sub in the cycle is ever
+  used.** a preset file is either fully valid or not (§1.1) —
+  an unused cycle is still a broken definition. the
+  alternative (detecting the cycle only at expansion time,
+  when a render re-enters a sub already on the expansion
+  stack) was rejected: it would let a broken preset validate
+  clean and fail a render instead.
 - sub used before definition: define-before-use error (§1.1).
 - sub expansion depth: max 3, same as `use preset`
   (`MAX_PRESET_DEPTH`). a sub nesting deeper than 3:
