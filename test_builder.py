@@ -8,6 +8,10 @@ stub-good:free (valid dsl, edits instead of re-rolling) — plus a
 paid model that must never be picked.
 
 checks (test user 111111, guild 333333 — presets cleaned up):
+  - the builder prompt teaches the new syntax (sub, paren form,
+    layer-optional, ? optional) and never the removed `block`
+  - the model tools work in-process (dsl_help, validate_dsl,
+    get_preset, list_presets) and a bad call is a result, not a raise
   - GET /builder/primitives covers all 21 engine effects + 20 blends,
     every parameter name matches the engine signature
   - GET /builder/models returns the $0 models in harness order, no paid ones
@@ -15,6 +19,9 @@ checks (test user 111111, guild 333333 — presets cleaned up):
   - turn 2 edits the previous dsl (old lines kept, new layer added)
   - a turn that first returns invalid dsl is repaired, and the bad
     model falls through to the good one (model reported is stub-good)
+  - a turn where the stub replies with a dsl_help tool call first
+    completes with valid dsl and reports tools_used == ["dsl_help"];
+    a plain turn after it reports tools_used == []
   - save -> preset exists in the user's layer; reset -> dsl empty;
     close -> further turns 400; wrong owner -> 403
   - image_id preview source: personal entry resolves (session remembers
@@ -108,6 +115,16 @@ class StubHarness(BaseHTTPRequestHandler):
         user_text = "\n".join(m.get("content", "") for m in messages if m.get("role") == "user")
         if model == "stub-bad:free":
             content = "```\nlayer frobnicate x 1 fade normal\n```"
+        elif (model == "stub-good:free" and "User request: tool-time" in user_text
+                and not any(m.get("role") == "tool" for m in messages)):
+            # the model calls dsl_help once, then answers with dsl on
+            # the next call (when the tool result is in the messages)
+            self._json({"choices": [{"message": {"role": "assistant", "content": "",
+                        "tool_calls": [{"id": "call_1", "type": "function",
+                                        "function": {"name": "dsl_help",
+                                                     "arguments": '{"topic": "scanline"}'}}]}}],
+                        "model": model, "usage": {"total_tokens": 10}})
+            return
         elif "was rejected" in user_text:
             content = '```\nlayer channel_shift amount 0.02 fade screen 0.8\nlayer scanline bands 10 fade normal\n```'
         elif "Current DSL:\n(empty" in user_text or "(empty" in user_text:
@@ -203,6 +220,41 @@ def main():
           str(_b.pick_models_by_cost(STUB_URL)))
     _b._model_cache = {"at": 0.0, "models": []}
 
+    # builder prompt + tools, in-process (no harness needed)
+    prompt = _b.registry_prompt_text()
+    check("prompt: teaches sub, not block",
+          "sub <name>" in prompt and "`block <name>" not in prompt
+          and "a block is" not in prompt and "never leave one unfilled" not in prompt,
+          "")
+    check("prompt: paren form + layer-optional + $ args",
+          "blur(mode: gaussian, radius: 8)" in prompt
+          and "keyword is optional" in prompt and "threshold $edge" in prompt, "")
+    check("prompt: tools defined",
+          {t["function"]["name"] for t in _b.BUILDER_TOOLS}
+          == {"dsl_help", "validate_dsl", "get_preset", "list_presets"}, "")
+
+    def _stub_validate(dsl, seed):
+        if "frobnicate" in dsl:
+            raise ValueError("unknown effect 'frobnicate'")
+        return (None, [l for l in dsl.splitlines() if l.strip()])
+
+    check("tools: dsl_help finds an effect",
+          "scanline" in _b.tool_dsl_help("scanline"), "")
+    check("tools: dsl_help finds a keyword",
+          "sub" in _b.tool_dsl_help("sub"), "")
+    check("tools: dsl_help misses cleanly",
+          "no help found" in _b.tool_dsl_help("frobnicate"), "")
+    check("tools: validate_dsl verdicts",
+          _b.tool_validate_dsl("layer scanline bands 10 fade normal", _stub_validate).startswith("valid:")
+          and _b.tool_validate_dsl("layer frobnicate x 1", _stub_validate).startswith("invalid:"), "")
+    check("tools: get_preset / list_presets",
+          "channel_shift" in _b.tool_get_preset("vhs_ghost")
+          and "vhs_ghost" in _b.tool_list_presets()
+          and "no shipped preset" in _b.tool_get_preset("nope"), "")
+    check("tools: unknown tool + bad args are results, not raises",
+          "unknown tool" in _b.execute_tool("nope", {}, _stub_validate)
+          and "must be an object" in _b.execute_tool("dsl_help", ["x"], _stub_validate), "")
+
     # api server (isolated data dir — see main())
     server_env = dict(os.environ, PYTHONHASHSEED="0", HARNESS_URL=STUB_URL,
                       GIGGLE_API_TOKEN=TOKEN, GIGGLE_API_URL=BASE,
@@ -291,6 +343,28 @@ def _run():
         check("turn 3: invalid first reply repaired to valid dsl",
               r.status_code == 200 and "channel_shift" in r.json().get("dsl", ""),
               r.text[:300])
+
+        # --- the model can use tools: a turn whose stub replies with a
+        # dsl_help call first, then valid dsl on the next call ---
+        r = c.post("/builder/sessions", data={"user_id": USER, "guild_id": GUILD}, headers=headers)
+        check("create tool-test session", r.status_code in (200, 201), r.text[:200])
+        tool_sid = r.json()["id"]
+        r = c.post(f"/builder/sessions/{tool_sid}/turn",
+                   json={"user_id": USER, "message": "tool-time: make it a VHS ghost look"},
+                   headers=headers)
+        check("tools: turn with a dsl_help call completes with valid dsl",
+              r.status_code == 200 and r.json().get("model") == "stub-good:free"
+              and "channel_shift" in r.json().get("dsl", "")
+              and r.json().get("tools_used") == ["dsl_help"],
+              r.text[:300])
+        r = c.post(f"/builder/sessions/{tool_sid}/turn",
+                   json={"user_id": USER, "message": "add a jpeg corruption layer"},
+                   headers=headers)
+        check("tools: plain turn (no tool calls) reports no tools used",
+              r.status_code == 200 and r.json().get("tools_used") == []
+              and "jpeg_corrupt" in r.json().get("dsl", ""),
+              r.text[:300])
+        c.post(f"/builder/sessions/{tool_sid}/close", json={"user_id": USER}, headers=headers)
 
         r = c.post(f"/builder/sessions/{sid}/turn",
                    json={"user_id": "999999", "message": "hi"}, headers=headers)
