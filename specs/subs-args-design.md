@@ -27,7 +27,9 @@ references them in its body with `$`, and is called positionally,
 like any other filter. an **alias** is a parametrized single
 effect — a lambda: its arguments are the `?` holes in its one
 effect line, filled positionally left to right. both are defined
-once, at the top of a preset file, and referenced by bare name.
+once — top-level, or nested inside a sub body (either way they
+register in the one global namespace, §1.1) — and referenced by
+bare name.
 a sub renders against a snapshot of the canvas as it was before
 the sub started; its inner lines run serially, each with its own
 blend; the group result blends back into the snapshot with the
@@ -160,6 +162,22 @@ new in this design (Dec 5, 2026 20:34–21:13 CST):
   like that call syntax — that coherence is deliberate, not
   accidental.
 
+decided while answering §8 (Dec 5, 2026 21:47 CST):
+
+- **paren-form sub calls take named and positional args.**
+  `celshade(edge: 30%)` is the ideal call; a bare value in the
+  parens fills the next unfilled argument left to right.
+- **`?` holes are optional-only, no `?!`.** too few leaves
+  the unfilled holes out; too many drops the extras silently.
+- **no alias defaults.** a hole is optional-empty only; use a
+  sub when you need a default.
+- **nested definitions are allowed, one global scope.** a
+  definition inside a sub body registers globally at its file
+  position — no closures, no locals, no namespacing.
+- **no cap on definitions per file.** define 500, use one;
+  the bounds are on use (depth 3, cycle detection, 20-layer
+  cap after expansion).
+
 ## 1. the grammar
 
 ### 1.1 sub definitions
@@ -201,16 +219,20 @@ sub <name>(<arg> [, <arg> ...]) {
   time, at the use site (§1.3) — a default cannot be checked at
   definition, because the signature does not say which
   parameter the argument fills.
-- **DECISION — definitions are top-level only.** a `sub` line
-  inside a sub body is an error: `dsl:line:col: sub
-  definitions live at the top level — move it out of <name>`.
-  nesting in this design means *references* nest (a sub
-  referencing another sub), not definitions inside definitions.
-  this matches named layers, which are also defined at the top
-  level, and it keeps name resolution one flat namespace (see
-  §1.4). if oz wants nested definitions later, the scoping rule
-  to add is: a sub defined inside another sub is visible only
-  inside that sub.
+- **DECISION — nested definitions are allowed, and they define
+  into the one global namespace (oz, Dec 5, 2026 21:47 CST).**
+  a `sub` line inside a sub body is legal; it registers at its
+  file position, exactly as if it were written at the top
+  level, and the define-before-use rule applies in file order
+  — a reference to it must come after its definition line,
+  whether the reference sits at the top level or inside
+  another sub's body. there is no scoping: a sub defined
+  inside another sub is visible everywhere below its line,
+  not only inside the outer sub. this is deliberately the
+  whole scoping story — one global scope, no closures, no
+  locals, no namespacing (oz: "this is slowly becoming a whole
+  programming language"). if a real case for local scope ever
+  appears, that is a new design, not an extension of this one.
 - **DECISION — define before use.** a sub, alias, or named
   layer must be defined above the line that references it. a
   forward reference is an `unknown <name>` error at the
@@ -227,6 +249,14 @@ sub <name>(<arg> [, <arg> ...]) {
   no open sub: `dsl:line:col: } without a sub to close`.
 - a sub definition counts **0** toward the 20-layer cap
   (§4.3). definitions are not layers.
+- **DECISION — no cap on definitions per file (oz, Dec 5,
+  2026 21:47 CST).** define 500, use one — the definitions
+  are cheap next to the render work, and the unused ones cost
+  nothing at render time. the bounds that do apply are the
+  ones on use: expansion depth max 3 (§2.4), cycle detection
+  (§2.4), and the 20-layer cap after expansion (§4.3) — a use
+  that chains through many subs still has to fit in 20
+  expanded layers.
 - **DECISION — `block` is removed, not deprecated.** a `block`
   line is an error with a pointer: `dsl:line:col: 'block' is
   now 'sub' — rename the definition to sub <name>(...) {`.
@@ -270,9 +300,11 @@ a sub is referenced by a bare name line:
   - a `name value` pair fills the argument named `name`.
     `name` must be an argument of this sub, else
     `dsl:line:col: <sub> has no argument called <name>`.
-  - filling the same argument twice (once positionally, once
-    by name) is an error: `dsl:line:col: argument <name> of
-    <sub> is filled twice`.
+  - filling the same argument twice is an error:
+    `dsl:line:col: argument <name> of <sub> is filled twice`.
+    this can only happen with two named pairs naming the same
+    argument — a positional value always targets the first
+    argument not already filled, so it can never double-fill.
   - an unfilled argument at the end of the reference line is
     fine when it is optional (it defaults to empty, §1.3) and
     an error when it is required: `dsl:line:col: <sub> needs
@@ -291,15 +323,24 @@ a sub is referenced by a bare name line:
   value — there is no value there to check. a default is
   checked the same way, at each slot it fills, when the call
   leaves the argument unfilled.
-- **DECISION — paren-form sub calls take named arguments
-  only.** `celshade(edge: 30%)` is a call with the argument
-  `edge` filled by name; `celshade(30%)` is an error — no bare
-  values inside parens (paren spec §6 question 4: every value
-  inside parens has its key). the blend follows the `)` with
-  the keyword optional, per the paren spec §2.4:
-  `celshade(edge: 30%) soft_light 60%`. positional arguments
-  are flat-form only (`celshade 30%`). flagged for correction
-  in §8.1.
+- **DECISION — paren-form sub calls take named and positional
+  arguments (oz, Dec 5, 2026 21:47 CST).** `celshade(edge:
+  30%)` is the ideal / expected call for a single-param sub —
+  named, by key. but a bare value inside the parens is
+  positional: `celshade(30%)` fills the first unfilled
+  argument in signature order, exactly as a bare value does in
+  the flat form. a positional value never double-fills: it
+  targets the first argument not already filled by name, so
+  `celshade(30%, blur: 8)` fills `edge` positionally and
+  `blur` by name. named and positional may mix in either
+  order; the blend follows the `)` with the keyword optional,
+  per the paren spec §2.4: `celshade(edge: 30%) soft_light
+  60%`. this is deliberately different from filter parens
+  (paren spec §6 question 4: no bare values in filter parens,
+  `blur(8)` is an error) — a sub call is a function call with
+  a declared signature, a filter's parens are a named-arg map.
+  if that asymmetry reads wrong, the fix is to pick one rule
+  for both (§8.1).
 
 ### 1.3 sub arguments — the mechanism
 
@@ -553,8 +594,10 @@ shared `rng` stream as today, in flattened order.
 alias <name> <effect> <param> <value-or-?> [<param> <value-or-?> ...]
 ```
 
-- one line, top-level only (same rule as subs, §1.1). the
-  effect must be a real effect name — **DECISION: an alias wraps
+- one line. the nesting rule is the same as subs (§1.1): an
+  alias line inside a sub body is legal and registers into
+  the global namespace at its file position. the effect must
+  be a real effect name — **DECISION: an alias wraps
   one real effect, not another alias and not a sub.** chaining
   aliases adds resolution-order machinery for no real gain: if
   you want a group, that is what a sub is for. an alias whose
@@ -572,6 +615,9 @@ alias <name> <effect> <param> <value-or-?> [<param> <value-or-?> ...]
   §2.6, oz's own example Dec 5, 2026 20:40 CST):
   `alias x filter(a:?, b:?)`. the `?` holes work the same in
   either form.
+- **DECISION — no default syntax for an alias hole (oz, Dec
+  5, 2026 21:47 CST).** a hole is optional-empty only; if you
+  need a default, that is what a sub is for (§8.3).
 - duplicate placeholder names in one alias: error at
   definition: `dsl:line:col: placeholder ?<name> is given twice
   in alias <name>`.
@@ -609,9 +655,13 @@ independent — flat-copy semantics, like `use`.
   sub argument (§1.3). `softblur` with no arguments renders
   `blur mode gaussian` with no radius — the effect's own
   default applies.
-- too many arguments: `dsl:line:col: alias <name> takes at
-  most <n> values, got <m>`. too few is an error only for a
-  required hole — see §8.2, which asks whether `?!` exists.
+- **DECISION — `?` holes are optional-only, no `?!` (oz, Dec
+  5, 2026 21:47 CST).** arguments fill holes left to right.
+  too few: the holes with no argument are left out — the
+  parameter is omitted, exactly like an empty sub argument
+  (§1.3). too many: the values past the last hole are dropped
+  silently, no error, no warning. there is no required-hole
+  form and no alias-default syntax (§8.2, §8.3 decided).
 - type/range errors point at the use line, naming the
   parameter and the alias (§1.2).
 
@@ -695,9 +745,9 @@ line that pushed the total over 20.
   paren spec §1) or a paren-form layer line, and a `$arg`
   reference may sit in a paren-form value slot:
   `blur(radius: $edge)`.
-- a sub call in parens takes named arguments only (§1.2,
-  DECISION): `celshade(edge: 30%)`. positional arguments are
-  flat-form only.
+- a sub call in parens takes named and positional arguments
+  (§1.2, DECISION, oz Dec 5, 2026 21:47 CST):
+  `celshade(edge: 30%)` named, `celshade(30%)` positional.
 - `?` in parens is alias-only (conforming change to the paren
   spec §2.6): the paren spec's example
   `alias softblur blur(radius: ?)` stands as written; a `?`
@@ -882,7 +932,8 @@ subs section pointing here instead of a blocks section.
 2. **parser — references and arg binding.** bare-name
    reference lines, use-site argument filling (positional +
    named), optional-empty omission, required-argument errors,
-   extra-argument errors, cycle detection, depth ≤ 3, cap
+   extra-argument errors (sub references; alias excess is
+   dropped silently, §3.2), cycle detection, depth ≤ 3, cap
    counting after expansion. acceptance: `celshade 30%`
    fills `edge`; `celshade edge 30%` fills by name;
    `celshade` with all-optional arguments is valid and the
@@ -951,28 +1002,32 @@ subs section pointing here instead of a blocks section.
 
 ## 8. open questions
 
-1. **paren-form sub calls** — decided named-only in parens
-   (§1.2, §4.5), flagged for correction. is
-   `celshade(edge: 30%)` wanted at all, or should sub calls
-   be flat-form only?
-2. **required alias args** — is there a `?!` form
-   (`alias x filter(a:?!, b:?)`), or are alias `?` args
-   optional-only? recommendation: allow `?!` for symmetry
-   with the sub signature's `!` — a required hole errors
-   when unfilled, with the same string shape as §1.2's
-   required-argument error.
-3. **alias defaults** — is there a default syntax for an
-   alias hole, or are alias args optional-empty only (use a
-   sub when you need a default)? recommendation: no alias
-   defaults in this spec — the alias form has no signature to
-   hang one on, and the sub form exists precisely for that.
-4. **nested definitions** — decided top-level only (§1.1),
-   flagged for correction. is there a real case for defining
-   a sub inside another sub, or is top-level + reference
-   enough?
-5. **max definitions per file** — no cap proposed. a preset
-   with 50 sub definitions is legal in this spec; is that
-   fine, or should definitions count toward something?
+1. **paren-form sub calls — DECIDED (oz, Dec 5, 2026 21:47
+   CST).** `celshade(edge: 30%)` is the ideal / expected call
+   for a single-param sub, and paren-form calls also accept
+   positional values — the params are named, but a bare value
+   fills the next unfilled argument left to right (§1.2). the
+   remaining asymmetry to watch: filter parens take no bare
+   values (`blur(8)` is an error, paren spec §6 Q4) while sub
+   parens do — deliberate (§1.2), revisit if it reads wrong.
+2. **required alias args — DECIDED (oz, Dec 5, 2026 21:47
+   CST).** no `?!`: `?` holes are optional-only. too few
+   arguments leaves the unfilled holes out; too many drops
+   the extras silently (§3.2).
+3. **alias defaults — DECIDED (oz, Dec 5, 2026 21:47 CST).**
+   no default syntax for an alias hole — optional-empty only;
+   use a sub when you need a default (§3.1).
+4. **nested definitions — DECIDED (oz, Dec 5, 2026 21:47
+   CST).** allowed, no scoping: a nested definition registers
+   into the one global namespace at its file position (§1.1).
+   the design stops at one global scope — no closures, no
+   locals (oz: "this is slowly becoming a whole programming
+   language").
+5. **max definitions per file — DECIDED (oz, Dec 5, 2026
+   21:47 CST).** no cap; definitions are cheap next to render
+   work. the bounds on use (depth 3, cycle detection,
+   20-layer cap after expansion) are what constrain a chain
+   (§1.1).
 6. **alias wrapping alias** — decided no (§3.1). is there a
    case for an alias of an alias, or does that just hide the
    effect?
@@ -998,7 +1053,6 @@ place, so the implementation and the tests agree:
 
 - `sub <name> is missing its closing }`
 - `} without a sub to close`
-- `sub definitions live at the top level — move it out of <name>`
 - `sub <name> has no layers`
 - `sub <name> uses itself, directly or through other subs`
 - `sub references nest too deep (max 3)`
@@ -1015,8 +1069,6 @@ place, so the implementation and the tests agree:
 - `unexpected token '$'`
 - `unexpected token '!'`
 - `unexpected token '->'`
-- `alias <name> needs a value for <param> (placeholder ?<name>)` — only when the hole is required (§8.2); otherwise an unfilled hole omits the parameter
-- `alias <name> takes at most <n> values, got <m>`
 - `placeholder ?<name> is given twice in alias <name>`
 - `alias <name> must wrap an effect, got <name>`
 - `<name> is a sub — write '<name> ...' not 'use <name>'`
