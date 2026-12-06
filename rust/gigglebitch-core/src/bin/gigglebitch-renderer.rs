@@ -56,7 +56,9 @@
 //!             the final part is byte-identical to the buffered
 //!             render. one frame per fx op plus one per sub-exit
 //!             op (enter ops change nothing, so they emit nothing);
-//!             max 20 steps means max 20 frames. the parts stream
+//!             the step cap counts effect ops only (at most 20,
+//!             mirroring the api's layer cap) — enter/exit ops are
+//!             sub structure, not frames. the parts stream
 //!             as the layers land: the worker sends each framed
 //!             part over a channel and the request thread reads
 //!             them through a channel-backed reader with a 60s
@@ -103,7 +105,8 @@
 //! hangs, and the next job proceeds.
 //!
 //! limits (same as the API, so the sidecar can't be used to bypass
-//! them): image at most 4096x4096, at most 20 steps, body at most
+//! them): image at most 4096x4096, at most 20 effect steps (plus
+//! the sub enter/exit markers around them), body at most
 //! 80 MB (4096x4096x3 raw is ~50 MB, plus the small meta part).
 //!
 //! port: 127.0.0.1:18081 by default (`GIGGLE_RENDERER_PORT`
@@ -511,9 +514,27 @@ fn parse_render(
         .get("steps")
         .and_then(|s| s.as_array())
         .ok_or("meta needs 'steps'")?;
-    if steps_v.len() > MAX_STEPS {
+    // the cap mirrors the api's layer cap (20 fx layers): enter/exit
+    // ops are sub structure, not work. a 20-fx pipeline with subs
+    // sends up to 26 wire steps (kitchen-sink: 20 fx + 3 enter + 3
+    // exit) and must not be rejected for markers. the wire bound
+    // stays: at most 20 fx steps, each in its own sub, is 20 enter
+    // + 20 exit markers, so 60 wire steps covers every valid
+    // pipeline. frames are still bounded by the render timeout
+    // (one frame per fx op plus one per sub-exit).
+    let fx_steps = steps_v
+        .iter()
+        .filter(|s| s.get("op").and_then(|v| v.as_str()) == Some("effect"))
+        .count();
+    if fx_steps > MAX_STEPS {
         return Err(format!(
-            "at most {MAX_STEPS} steps, got {}",
+            "at most {MAX_STEPS} effect steps, got {fx_steps}"
+        ));
+    }
+    if steps_v.len() > MAX_STEPS * 3 {
+        return Err(format!(
+            "at most {} steps, got {}",
+            MAX_STEPS * 3,
             steps_v.len()
         ));
     }
