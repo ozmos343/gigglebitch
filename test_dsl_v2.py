@@ -215,6 +215,35 @@ def main():
           r.returncode == 0 and r.stdout.strip() == "layer scanline bands 10 fade normal",
           r.stdout[:100] + r.stderr[:100])
 
+    # ---- trailing comments: # runs to end of line, anywhere ----
+    layers, errs = parse_layers(
+        "layer scanline bands 12 # the bands\nlayer invert # and invert\n", 343)
+    check("trailing comment: layer lines parse clean",
+          not errs and len(layers) == 2, str([e.format() for e in errs]))
+    plain, _ = parse_layers("layer scanline bands 12\nlayer invert\n", 343)
+    check("trailing comment: same layers as without the comment",
+          [l.effect for l in layers] == [l.effect for l in plain]
+          and {k: (v.raw, v.value) for k, v in layers[0].params.items()}
+          == {k: (v.raw, v.value) for k, v in plain[0].params.items()}, "")
+    layers, errs = parse_layers(
+        "sub soft { # a sub\n  layer blur radius 8 # inside the body\n} # closes it\nsoft\n", 343)
+    check("trailing comment: sub def + body + closing brace parse clean",
+          not errs and len(layers) == 1, str([e.format() for e in errs]))
+    layers, errs = parse_layers(
+        "layer blur( # a paren with a comment in it\n  radius: 8 # (parens here are inert)\n)\n", 343)
+    check("trailing comment: parens inside a comment do not unbalance the join",
+          not errs and len(layers) == 1, str([e.format() for e in errs]))
+    layers, errs = parse_layers("# only a comment\nlayer invert # tail\n", 343)
+    check("trailing comment: full-line comment + trailing comment together",
+          not errs and len(layers) == 1, str([e.format() for e in errs]))
+    try:
+        compile_dsl("layer nosuchfx 1 # note\n", 343)
+        check("trailing comment: error still points at the bad token", False, "it parsed")
+    except DslValidationError as e:
+        check("trailing comment: error still points at the bad token",
+              e.errors[0].line == 1 and "nosuchfx" in e.format_all()[0],
+              e.format_all()[0])
+
     # ---- no version marker ----
     try:
         compile_dsl("version 2\nlayer scanline bands 12 fade normal\n", 343)

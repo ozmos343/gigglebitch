@@ -789,29 +789,34 @@ def _logical_lines(lines):
     unbalanced `(` joins with the following lines until the
     parens balance (or EOF). returns [(start_lineno,
     [(lineno, raw), ...])] for non-blank, non-comment lines.
-    blank and comment lines are skipped — they carry no
-    tokens, and a newline separator is read off token line
-    numbers, so skipping them changes nothing. a lone `}`
-    line is never joined into a paren span: it closes a sub,
-    and the unclosed paren is the paren scanner's error, not
-    a swallowed brace."""
+    a `#` starts a comment that runs to the end of the line —
+    at the start of a line or trailing after code — so the code
+    part is what is grouped and tokenized, and a `#` inside a
+    comment can never unbalance a paren span or be read as a
+    token. blank lines (code part empty) are skipped — they carry
+    no tokens, and a newline separator is read off token line
+    numbers, so skipping them changes nothing. a lone `}` line
+    is never joined into a paren span: it closes a sub, and the
+    unclosed paren is the paren scanner's error, not a swallowed
+    brace. token columns are unchanged: the comment sits after
+    the code, so nothing before it moves."""
     out = []
     i = 0
     while i < len(lines):
         lineno = i + 1
-        raw = lines[i]
+        raw = lines[i].split("#", 1)[0]
         i += 1
-        if not raw.strip() or raw.strip().startswith("#"):
+        if not raw.strip():
             continue
         group = [(lineno, raw)]
         depth = raw.count("(") - raw.count(")")
         while depth > 0 and i < len(lines):
-            if lines[i].strip() == "}":
+            if lines[i].split("#", 1)[0].strip() == "}":
                 break
             lineno = i + 1
-            raw = lines[i]
+            raw = lines[i].split("#", 1)[0]
             i += 1
-            if not raw.strip() or raw.strip().startswith("#"):
+            if not raw.strip():
                 continue
             group.append((lineno, raw))
             depth += raw.count("(") - raw.count(")")
