@@ -192,7 +192,7 @@ def _to_plain(value, effect, name):
 def pipeline_to_steps(pipeline) -> list:
     """a compiled Pipeline's steps as plain data. enter/exit ops
     consume no fx index, exactly like the python pipeline — a
-    block used twice rolls differently, like `use` today."""
+    sub used twice rolls differently, like `use` today."""
     steps = []
     fx_index = 0
     for op in pipeline.steps:

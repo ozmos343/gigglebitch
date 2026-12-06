@@ -45,18 +45,18 @@ class Pipeline:
     # steps are ops, not bare (fx, blend) pairs:
     # - ("fx", fx, blend): run fx on the accumulator, blend the
     #   result back with blend (the layer's fade).
-    # - ("enter",): a block entry — push a copy of the accumulator
+    # - ("enter",): a sub entry — push a copy of the accumulator
     #   onto the snapshot stack. the snapshot is a frozen copy
-    #   (~30 MB at 1920px), taken only while a block is open.
-    # - ("exit", blend): a block exit — pop the snapshot and blend
+    #   (~30 MB at 1920px), taken only while a sub is open.
+    # - ("exit", blend): a sub exit — pop the snapshot and blend
     #   the accumulator back into it with blend (the reference
-    #   line's blend, the block's exit blend).
+    #   line's blend, the sub's exit blend).
     # the snapshot stack is separate from history: history is the
     # depth-1 look-back for effects that read a previous state,
-    # snapshots are the per-open-block bases. history records the
-    # accumulator after every effect step and after every block
+    # snapshots are the per-open-sub bases. history records the
+    # accumulator after every effect step and after every sub
     # exit. enter/exit ops take no rng and consume no index, so a
-    # block used twice rolls differently, like `use` today.
+    # sub used twice rolls differently, like `use` today.
     def __init__(self, steps, seed=0, history_depth=2):
         self.steps = steps
         self.seed = seed
@@ -79,13 +79,13 @@ class Pipeline:
             tag = op[0]
             if tag == "enter":
                 # a frozen copy of the canvas as it was before the
-                # block started — the block's base.
+                # sub started — the sub's base.
                 snapshots.append(acc.copy())
                 continue
             if tag == "exit":
                 _tag, blend = op
                 if not snapshots:
-                    raise ValueError("block exit with no open block")
+                    raise ValueError("sub exit with no open sub")
                 base = snapshots.pop()
                 acc = blend(base, acc)
                 if self.needs_history:
