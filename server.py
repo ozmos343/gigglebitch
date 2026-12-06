@@ -52,11 +52,13 @@ import copy
 import hashlib
 import inspect
 import io
+import itertools
 import json
 import os
 import re
 import secrets
 import threading
+from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -69,6 +71,7 @@ from pydantic import BaseModel
 # vendored engine, lives in ./gigglebitch/ — see gigglebitch/VENDORED.md
 from gigglebitch import EFFECTS, BLENDS, DETECTORS  # noqa: F401  (import registers filters)
 from gigglebitch._rust import (
+    SidecarCancelled,
     SidecarUnavailable,
     render_sidecar_preview,
     renderer_mode,
@@ -132,6 +135,61 @@ SEGMENT_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 SNOWFLAKE_RE = re.compile(r"^\d{1,20}$")
 
 _lib_lock = threading.Lock()
+
+# ---------- render session tokens (spec: render-session-token) ----------
+# per-tab session tracking for the abandon-and-restart rule: each
+# request carrying an X-Giggle-Session header claims the next
+# sequence number for its session; a handler that is no longer
+# the latest for its session must not start new sidecar work — a
+# newer render from the same tab has superseded it, and starting
+# work would cancel the live render (spec §4, §6 step 3). the
+# sidecar owns the actual cancellation; this is only the API-side
+# guard against stale handlers doing more work after supersession
+# (the buffered fallback after a superseded preview stream, or a
+# /render whose validate_dsl finished after the next request
+# arrived). the guard only answers "am I stale?" — it never
+# cancels anything itself. untokened requests (the discord bot,
+# raw API clients) claim nothing and are always current.
+_SESSION_SEQ = itertools.count(1)
+_SESSION_LATEST: "OrderedDict[str, int]" = OrderedDict()
+_SESSION_LOCK = threading.Lock()
+_SESSION_MAX = 1024  # one entry per tab ever; evict the oldest past this
+
+
+def _session_claim(session):
+    """record this request as its session's latest, return its
+    sequence number. None (no header) claims nothing."""
+    if not session:
+        return None
+    with _SESSION_LOCK:
+        seq = next(_SESSION_SEQ)
+        _SESSION_LATEST[session] = seq
+        _SESSION_LATEST.move_to_end(session)
+        while len(_SESSION_LATEST) > _SESSION_MAX:
+            _SESSION_LATEST.popitem(last=False)
+        return seq
+
+
+def _session_is_current(session, seq):
+    """is this request still its session's latest?"""
+    if not session or seq is None:
+        return True
+    with _SESSION_LOCK:
+        return _SESSION_LATEST.get(session) == seq
+
+
+def _superseded_response():
+    """499: this render was superseded by a newer render from the
+    same session. the client has already moved on (the frontend
+    aborts the old fetch before it sends the new one, spec §4),
+    so this is a signal for other clients, not an error the IDE
+    ever shows."""
+    return JSONResponse(
+        status_code=499,
+        content={"detail": "render superseded by a newer render from the same session",
+                 "errors": ["superseded"]},
+    )
+
 
 app = FastAPI(title="gigglebitch api", version="0.4.0")
 app.add_middleware(
@@ -1465,6 +1523,12 @@ async def render(
     user_id: str | None = Form(default=None),
     guild_id: str | None = Form(default=None),
 ):
+    # the render session token, if the caller sent one (the web IDE
+    # does; the bot does not). claimed up front so a newer request
+    # supersedes this one even while it is still validating.
+    session = request.headers.get("x-giggle-session", "").strip() or None
+    session_seq = _session_claim(session)
+
     # renders are public by design: an ephemeral render needs no token.
     # storing anything is a mutation and still needs one — naming the
     # base (id:), naming the iteration (slug:), or save=true all opt in,
@@ -1596,14 +1660,22 @@ async def render(
                 content={"detail": "library full", "errors": [f"max {MAX_LIBRARY_ENTRIES_PER_USER} entries per user"]},
             )
 
+    if not _session_is_current(session, session_seq):
+        # superseded while validating: a newer render from the same
+        # tab arrived; starting this one would cancel it at the
+        # sidecar, so do not start it at all.
+        return _superseded_response()
+
     def _run():
         # the pipeline already carries resolved palette characters
         # (substituted in validate_dsl) — no global state is touched
         # at render time. rust when GIGGLE_RUST_CORE=1, else python.
-        return run_pipeline(pipeline, img)
+        return run_pipeline(pipeline, img, session=session)
 
     try:
         out_img = await asyncio.wait_for(asyncio.to_thread(_run), timeout=RENDER_TIMEOUT_S)
+    except SidecarCancelled:
+        return _superseded_response()
     except asyncio.TimeoutError:
         return JSONResponse(
             status_code=504, content={"detail": "render timed out", "errors": [f"over {RENDER_TIMEOUT_S}s"]}
@@ -1675,6 +1747,7 @@ def _multipart_part(boundary: str, content_type: str, body: bytes) -> bytes:
 
 @app.post("/preview/stream")
 async def preview_stream(
+    request: Request,
     image: UploadFile | None = File(default=None),
     preset: str | None = Form(default=None),
     dsl: str | None = Form(default=None),
@@ -1696,6 +1769,11 @@ async def preview_stream(
     is out the stream is committed, and a later failure just ends
     it early (the frontend then re-requests a buffered render,
     which surfaces the real error)."""
+    # the render session token, if the caller sent one — claimed
+    # up front, same as /render.
+    session = request.headers.get("x-giggle-session", "").strip() or None
+    session_seq = _session_claim(session)
+
     # exactly one pipeline source (same shape as /render)
     sources = [s for s in (preset, dsl, dsl_file) if s]
     if len(sources) == 0:
@@ -1753,10 +1831,14 @@ async def preview_stream(
     }
 
     if sidecar_url():
+        if not _session_is_current(session, session_seq):
+            # superseded while validating — do not start a preview
+            # that would cancel the live render at the sidecar.
+            return _superseded_response()
         parts = None
         first = None
         try:
-            parts = render_sidecar_preview(pipeline, img)
+            parts = render_sidecar_preview(pipeline, img, session=session)
             first = await asyncio.to_thread(next, parts)
         except (SidecarUnavailable, ValueError, StopIteration):
             # sidecar down, rejected, or failed before the first
@@ -1782,12 +1864,21 @@ async def preview_stream(
                 headers=headers,
             )
 
-    # fallback: a plain buffered PNG, same bytes as /render.
+    # fallback: a plain buffered PNG, same bytes as /render — but
+    # only when this request is still the session's latest. a
+    # superseded preview stream ends early (ValueError above), and
+    # falling back then would post a buffered render that cancels
+    # the live one at the sidecar (spec §4, §6 step 3).
+    if not _session_is_current(session, session_seq):
+        return _superseded_response()
+
     def _run():
-        return run_pipeline(pipeline, img)
+        return run_pipeline(pipeline, img, session=session)
 
     try:
         out_img = await asyncio.wait_for(asyncio.to_thread(_run), timeout=RENDER_TIMEOUT_S)
+    except SidecarCancelled:
+        return _superseded_response()
     except asyncio.TimeoutError:
         return JSONResponse(
             status_code=504, content={"detail": "render timed out", "errors": [f"over {RENDER_TIMEOUT_S}s"]}
