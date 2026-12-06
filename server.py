@@ -1388,13 +1388,21 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
                 for n, v in sorted(customs.items()))
         )
     try:
-        updated, model, tools_used = _builder_run_turn(session, body.message, validate_for_owner,
-                                                       registry_text=registry_text)
+        # run_turn makes blocking harness calls (up to 5 models, 120s
+        # each, plus a repair attempt) — off the event loop, or the
+        # whole api stalls for everyone while a turn runs (seen live
+        # Dec 6: GET / took a minute behind a turn). /render does the
+        # same with to_thread. the preview render below is blocking
+        # too (validate + pipeline.run + png save), so it goes off
+        # the loop as well.
+        updated, model, tools_used = await asyncio.to_thread(
+            _builder_run_turn, session, body.message, validate_for_owner,
+            registry_text=registry_text)
     except ValueError as e:
         return JSONResponse(status_code=400, content={"detail": str(e), "errors": [str(e)],
                                                       "session": session})
     try:
-        _render_builder_preview(updated)
+        await asyncio.to_thread(_render_builder_preview, updated)
     except ValueError as e:
         # a preview-source problem surfaced at render time (defence in
         # depth for the pre-check above): the turn already landed, so
