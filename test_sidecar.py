@@ -26,6 +26,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -386,6 +387,180 @@ def main():
               f"{r.status_code} {r.text[:120]}")
         check("sidecar still healthy after transport abuse",
               _wait_health(SIDECAR_URL, timeout=5))
+
+        # ---- session token: same-session abandon + counters ----
+        # cel at 1200px takes ~1.7s on this box (edges sobel is the
+        # slow layer), so a second request 100ms later reliably
+        # lands while the first is still in flight. the timings
+        # below are generous on purpose: the assertions only need
+        # the overlap, not a particular speed.
+        from gigglebitch._rust import pipeline_to_steps
+        from gigglebitch.dsl import compile_dsl
+
+        def _health():
+            return httpx.get(SIDECAR_URL + "/health", timeout=5,
+                             trust_env=False).json()
+
+        def _mp_sidecar_render(dsl_text, w, hgt):
+            img = _tower(w, hgt)
+            meta = {"width": w, "height": hgt, "seed": 343,
+                    "steps": pipeline_to_steps(compile_dsl(dsl_text, 343))}
+            return _mp([
+                ("image", "image.rgb", "application/octet-stream",
+                 img.tobytes()),
+                ("meta", None, "application/json",
+                 json.dumps(meta).encode()),
+            ])
+
+        def _post_session(dsl_text, session, url=SIDECAR_URL + "/render"):
+            body, ctype = _mp_sidecar_render(dsl_text, 1200, 800)
+            headers = {"Content-Type": ctype}
+            if session is not None:
+                headers["X-Giggle-Session"] = session
+            return httpx.post(url, content=body, headers=headers,
+                              timeout=30, trust_env=False)
+
+        def _post_thread(results, key, dsl_text, session,
+                         url=SIDECAR_URL + "/render"):
+            def run():
+                try:
+                    results[key] = _post_session(dsl_text, session, url)
+                except Exception as e:  # noqa: BLE001 — thread errors are data
+                    results[key] = e
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            return t
+
+        check("health reports cancelled counters",
+              "renders_cancelled" in _health()
+              and "previews_cancelled" in _health(),
+              str(_health()))
+        # two same-token renders: the first is abandoned (499),
+        # the second completes. the counter moves by exactly one.
+        h0 = _health()
+        res = {}
+        t_a = _post_thread(res, "a", CEL, "test-session-1")
+        time.sleep(0.1)
+        r_b = _post_session(CEL, "test-session-1")
+        t_a.join(timeout=30)
+        r_a = res["a"]
+        h1 = _health()
+        check("same-token second render completes 200",
+              r_b.status_code == 200, f"{r_b.status_code} {r_b.text[:120]}")
+        check("same-token first render answers 499 (superseded)",
+              getattr(r_a, "status_code", None) == 499,
+              f"{getattr(r_a, 'status_code', r_a)} "
+              f"{getattr(r_a, 'text', '')[:120]}")
+        check("renders_cancelled +1 for the abandoned render",
+              h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 1,
+              f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+        check("abandoned render is not counted failed",
+              h1.get("renders_failed", 0) == h0.get("renders_failed", 0),
+              f"{h0.get('renders_failed')} -> {h1.get('renders_failed')}")
+
+        # queued replacement: A in flight, B queued behind it,
+        # C (same token) arrives while B is still queued — B is
+        # dropped without starting and C takes its place. B may
+        # instead be taken by the worker and cancelled in flight
+        # if A aborts fast; either way B answers 499, C 200, and
+        # the counter moves by exactly two (A + B).
+        h0 = _health()
+        res = {}
+        t_a = _post_thread(res, "a", CEL, "test-session-2")
+        time.sleep(0.1)
+        t_b = _post_thread(res, "b", CEL, "test-session-2")
+        time.sleep(0.05)
+        r_c = _post_session(CEL, "test-session-2")
+        t_a.join(timeout=30)
+        t_b.join(timeout=30)
+        r_a, r_b = res["a"], res["b"]
+        h1 = _health()
+        check("queued replacement: C completes 200",
+              r_c.status_code == 200, f"{r_c.status_code} {r_c.text[:120]}")
+        check("queued replacement: A answers 499",
+              getattr(r_a, "status_code", None) == 499,
+              f"{getattr(r_a, 'status_code', r_a)}")
+        check("queued replacement: B answers 499 (dropped)",
+              getattr(r_b, "status_code", None) == 499,
+              f"{getattr(r_b, 'status_code', r_b)}")
+        check("renders_cancelled +2 (A in flight + B queued)",
+              h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 2,
+              f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+
+        # different tokens queue in order: neither cancels the
+        # other, both complete, the counter does not move.
+        h0 = _health()
+        res = {}
+        t_a = _post_thread(res, "a", CEL, "test-session-3a")
+        time.sleep(0.1)
+        r_b = _post_session(CEL, "test-session-3b")
+        t_a.join(timeout=30)
+        r_a = res["a"]
+        h1 = _health()
+        check("different tokens: both complete 200",
+              getattr(r_a, "status_code", None) == 200
+              and r_b.status_code == 200,
+              f"A {getattr(r_a, 'status_code', r_a)} "
+              f"B {r_b.status_code}")
+        check("different tokens: cancelled counter does not move",
+              h1.get("renders_cancelled", 0) == h0.get("renders_cancelled", 0),
+              f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+
+        # no token behaves as today: an untokened render completes
+        # 200 and is never cancelled by a tokened one behind it.
+        h0 = _health()
+        res = {}
+        t_a = _post_thread(res, "a", CEL, None)
+        time.sleep(0.1)
+        r_b = _post_session(CEL, "test-session-4")
+        t_a.join(timeout=30)
+        r_a = res["a"]
+        h1 = _health()
+        check("untokened render completes 200 despite a tokened queue",
+              getattr(r_a, "status_code", None) == 200
+              and r_b.status_code == 200,
+              f"A {getattr(r_a, 'status_code', r_a)} "
+              f"B {r_b.status_code}")
+        check("untokened render is not counted cancelled",
+              h1.get("renders_cancelled", 0) == h0.get("renders_cancelled", 0),
+              f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+
+        # preview: same-token abandon ends the first stream early
+        # (no final octet-stream part) and the second completes
+        # with one. previews_cancelled moves by one.
+        def _post_preview_stream(dsl_text, session):
+            body, ctype = _mp_sidecar_render(dsl_text, 1200, 800)
+            headers = {"Content-Type": ctype}
+            if session is not None:
+                headers["X-Giggle-Session"] = session
+            with httpx.stream("POST", SIDECAR_URL + "/preview",
+                              content=body, headers=headers,
+                              timeout=30, trust_env=False) as r:
+                return r.status_code, r.read()
+
+        h0 = _health()
+        res = {}
+        t_a = _post_thread(res, "a", CEL, "test-session-5",
+                           url=SIDECAR_URL + "/preview")
+        # the preview thread posts with _post_session, which reads
+        # the whole body: reuse it, then check for the final part.
+        time.sleep(0.1)
+        code_b, body_b = _post_preview_stream(CEL, "test-session-5")
+        t_a.join(timeout=30)
+        r_a = res["a"]
+        h1 = _health()
+        check("same-token preview: second completes with final part",
+              code_b == 200
+              and b"application/octet-stream" in body_b,
+              f"{code_b} final={b'application/octet-stream' in body_b}")
+        check("same-token preview: first stream ends early, no final part",
+              getattr(r_a, "status_code", None) == 200
+              and b"application/octet-stream" not in r_a.content,
+              f"{getattr(r_a, 'status_code', r_a)} "
+              f"final={b'application/octet-stream' in getattr(r_a, 'content', b'')}")
+        check("previews_cancelled +1 for the abandoned preview",
+              h1.get("previews_cancelled", 0) - h0.get("previews_cancelled", 0) == 1,
+              f"{h0.get('previews_cancelled')} -> {h1.get('previews_cancelled')}")
 
         # ---- fallback: sidecar down -> in-process rust, then python ----
         proc.terminate()
