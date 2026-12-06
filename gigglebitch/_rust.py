@@ -78,18 +78,32 @@ def sidecar_url() -> str | None:
     return url or None
 
 
-def sidecar_available(timeout: float = SIDECAR_PROBE_TIMEOUT_S) -> bool:
-    """is the configured sidecar answering /health right now?
-    False when no sidecar is configured."""
+def sidecar_health(timeout: float = SIDECAR_PROBE_TIMEOUT_S) -> dict | None:
+    """the sidecar's own /health payload, or None when no sidecar
+    is configured or it is not answering. one probe, 1s-bounded,
+    so /health pays a single round trip for both availability
+    and the counters it merges in (spec: render-session-token §2
+    — the cancelled counters must be observable from outside
+    the box). a non-dict or unparseable body is None, same as
+    unreachable: the caller must never fail on this."""
     url = sidecar_url()
     if not url:
-        return False
+        return None
     try:
         with httpx.Client(timeout=timeout, trust_env=False) as client:
             r = client.get(url.rstrip("/") + "/health")
-            return r.status_code == 200
+            if r.status_code != 200:
+                return None
+            data = r.json()
+            return data if isinstance(data, dict) else None
     except Exception:
-        return False
+        return None
+
+
+def sidecar_available(timeout: float = SIDECAR_PROBE_TIMEOUT_S) -> bool:
+    """is the configured sidecar answering /health right now?
+    False when no sidecar is configured."""
+    return sidecar_health(timeout) is not None
 
 
 def renderer_mode() -> str:
