@@ -362,7 +362,7 @@ with no code change anywhere else.
   a partial inversion is the blend opacity. double invert is
   identity (verified byte-identical).
 
-cel shading — the first real use case for a block, edge detection +
+cel shading — the first real use case for a sub, edge detection +
 colour inversion + gaussian blur layered with a blend:
 
 ```

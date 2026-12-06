@@ -3,8 +3,8 @@
 //! two frame buffers ping-pong (`cur` / `alt`); nothing else
 //! allocates per layer. an effect writes into `alt`, the blend
 //! composites into `alt` in place, and the buffers swap. history
-//! is one optional f32 snapshot; block bases live on a snapshot
-//! stack, one frame per open block.
+//! is one optional f32 snapshot; sub bases live on a snapshot
+//! stack, one frame per open sub.
 //!
 //! history, exactly — the python engine keeps a 2-entry deque and
 //! `feedback` reads `history[-2]`, the state before the previous
@@ -69,13 +69,13 @@ fn needs_history(steps: &[Step]) -> bool {
 /// test` exercises the real pipeline without python.
 ///
 /// `preview` is an optional observation-only hook: after each fx
-/// op and after each block-exit op it receives the emission index
+/// op and after each sub-exit op it receives the emission index
 /// (0-based, one per emitted frame) and the current accumulator
 /// frame — the post-blend state, what the canvas would show if
 /// the render stopped there. it borrows the frame read-only, so
 /// it cannot change the final pixels; the sidecar's streaming
 /// preview hangs its downscale + JPEG encode off this hook. enter
-/// ops do not emit: the canvas is unchanged by entering a block.
+/// ops do not emit: the canvas is unchanged by entering a sub.
 pub fn render_pixels(
     image_u8: &[u8],
     width: usize,
@@ -91,7 +91,7 @@ pub fn render_pixels(
 ///
 /// `cancel` is the session-token cancellation flag (spec:
 /// render-session-token §2): when set, the render aborts at the
-/// next hook point — after the current fx op or block exit — and
+/// next hook point — after the current fx op or sub exit — and
 /// returns `Err(RENDER_CANCELLED)`. the check runs whether or
 /// not a preview hook is attached, so a buffered /render aborts
 /// the same way a streamed /preview does. `None` means no
@@ -126,14 +126,14 @@ pub fn render_pixels_with_preview(
         match step {
             Step::Enter => {
                 // a frozen copy of the canvas as it was before the
-                // block started — the block's base. one frame per
-                // open block; nesting depth is the bound.
+                // sub started — the sub's base. one frame per
+                // open sub; nesting depth is the bound.
                 snapshots.push(cur.clone());
             }
             Step::Exit { blend, opacity } => {
                 let base = snapshots
                     .pop()
-                    .ok_or_else(|| "block exit with no open block".to_string())?;
+                    .ok_or_else(|| "sub exit with no open sub".to_string())?;
                 // blend the group result (cur) into the base, into
                 // alt; then cur = blended, alt = group result.
                 blend_frames(&base, &cur, &mut alt, blend, *opacity);
@@ -145,7 +145,7 @@ pub fn render_pixels_with_preview(
                     std::mem::swap(&mut alt, h);
                     hist_valid = true;
                 }
-                // post-blend state, after the block resolved.
+                // post-blend state, after the sub resolved.
                 if let Some(p) = preview.as_mut() {
                     p(emitted, &cur);
                     emitted += 1;
@@ -246,7 +246,7 @@ mod tests {
 
     #[test]
     fn preview_hook_emits_once_per_fx_and_exit_and_moves_no_pixel() {
-        // 4x3 image, two fx layers wrapped in a block: enter, fx,
+        // 4x3 image, two fx layers wrapped in a sub: enter, fx,
         // fx, exit -> 3 emissions (fx, fx, exit), none for enter.
         let w = 4usize;
         let h = 3usize;
@@ -267,7 +267,7 @@ mod tests {
         assert_eq!(
             seen.iter().map(|(i, _)| *i).collect::<Vec<_>>(),
             vec![0, 1, 2],
-            "one frame per fx op plus one per block exit, in order"
+            "one frame per fx op plus one per sub exit, in order"
         );
         // the last emitted frame IS the final render.
         assert_eq!(seen.last().unwrap().1, plain.pixels);

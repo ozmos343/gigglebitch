@@ -54,7 +54,7 @@
 //!             the full-res raw RGB pixels — the API turns those
 //!             into the PNG with Pillow, exactly like /render, so
 //!             the final part is byte-identical to the buffered
-//!             render. one frame per fx op plus one per block-exit
+//!             render. one frame per fx op plus one per sub-exit
 //!             op (enter ops change nothing, so they emit nothing);
 //!             max 20 steps means max 20 frames. the parts stream
 //!             as the layers land: the worker sends each framed

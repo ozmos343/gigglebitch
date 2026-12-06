@@ -249,8 +249,10 @@ no longer the sub mechanism).
   sealed: inner lines only ever see the previous layer's
   output, never the sub's base. subs nest by reference (max
   depth 3). a sub is called positionally, like any other
-  filter (`celshade 30%`); a paren-form call takes named
-  arguments only (`celshade(edge: 30%)`).
+  filter (`celshade 30%`); a paren-form call takes named and
+  positional arguments (`celshade(edge: 30%)`,
+  `celshade(30%)` fills the next unfilled argument left to
+  right).
 - an **alias** is a parametrized single effect — a lambda:
   `alias <name> <effect> <param> <value-or-?> ...`, one real
   effect only, local to the preset file. values marked `?` (or
@@ -264,9 +266,10 @@ no longer the sub mechanism).
   the referenced item's fade. `use <name>` stays layer-only, and
   `as` is allowed on a single-layer reference but not on a sub
   reference — the identifier is the subname. one shared
-  namespace per file; names defined inside a sub are scoped to
-  that sub. `->` is not syntax; `_` is not a placeholder — use
-  `?` (aliases only).
+  namespace per file; definitions may nest, into the one
+  global namespace, in file order — there are no locals and
+  no namespacing. `->` is not syntax; `_` is not a placeholder
+  — use `?` (aliases only).
 - the cap counts definitions as 0, a sub reference as its
   expanded layers, an alias or layer reference as 1. the first
   use case is cel shading — `edges` + `invert` + gaussian `blur`,

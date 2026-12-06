@@ -159,7 +159,7 @@ pub fn blend_into(base: &Frame, new: &mut Frame, name: &str, opacity: f32) {
 }
 
 /// blend `new` into `base` with `opacity`, writing the result into
-/// a third frame `out` — the block-exit composite, where the result
+/// a third frame `out` — the sub-exit composite, where the result
 /// must land in a buffer that is neither the base nor the group
 /// result (the group result is still needed as the next op's
 /// history). same formula as `blend_into`.

@@ -4,7 +4,7 @@
 //! (`gigglebitch/_rust.py`) from a compiled `Pipeline`: effect
 //! name, resolved params (ranges already rolled by dsl.py, palette
 //! chars already substituted by server.py), blend name, opacity,
-//! step index, plus the block ops. per-step seeds are derived
+//! step index, plus the sub ops. per-step seeds are derived
 //! inside rust from (seed, index, effect_name) — python's `hash()`
 //! and `PYTHONHASHSEED=0` disappear from the rust path entirely.
 
@@ -196,9 +196,9 @@ pub enum Step {
         opacity: f32,
         index: usize,
     },
-    /// a block entry — push a frozen copy of the accumulator.
+    /// a sub entry — push a frozen copy of the accumulator.
     Enter,
-    /// a block exit — pop the base and blend the group result back
+    /// a sub exit — pop the base and blend the group result back
     /// into it with the reference line's blend and opacity.
     Exit { blend: String, opacity: f32 },
 }

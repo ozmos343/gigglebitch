@@ -40,31 +40,31 @@ blur(
 
 no bare values inside parens — `mirror vertical` is flat-form only, and only when the effect has exactly one parameter. `{` is sub-only: a parenthesised filter uses `(` and `)`. the serialiser never converts one form into the other: what you write is what comes back.
 
-the cel-shading sub, rewritten in paren form (the block from ## blocks + aliases):
+the cel-shading sub, rewritten in paren form (the sub from ## subs + aliases):
 
 ```
-block celshade {
-  edges(mode: sobel, threshold: 30%)
+sub celshade(edge) {
+  edges(mode: sobel, threshold: $edge)
   invert
   blur(mode: gaussian, radius: 8)
 }
-celshade blend soft_light 60%
+celshade 30% blend soft_light 60%
 ```
 
-## blocks + aliases
+## subs + aliases
 
-a **block** is a named group of filters. define it once at the top of the file, reference it by its bare name. a block renders against a snapshot of the canvas as it was before the block started; its inner lines run in definition order, each with its own blend; then the group result blends back into the snapshot with the blend on the reference line — the reference line's blend is the block's exit blend, not a layer fade. a block is sealed: its inner layers only ever see the previous layer's output, never the block's base. blocks nest by reference (max depth 3). a block with no placeholders takes no arguments.
+a **sub** is a named group of filters — a subroutine. define it once at the top of the file, reference it by its bare name. declare each argument in the signature: `name` is optional and defaults to empty, `name: <default>` is optional with a default, `name!` is required. inside the body, put an argument where a value goes, with a `$` in front: `threshold $edge`. a sub renders against a snapshot of the canvas as it was before the sub started; its inner lines run in definition order, each with its own blend; then the group result blends back into the snapshot with the blend on the reference line — the reference line's blend is the sub's exit blend, not a layer fade. a sub is sealed: its inner layers only ever see the previous layer's output, never the sub's base. subs nest by reference (max depth 3). a sub with no arguments takes none; an unfilled optional argument omits the parameter — it does not invent a value. a `block` line is an error — `block` was removed, rename the definition to `sub`.
 
 ```
-block celshade {
-  layer edges mode sobel threshold 30%
+sub celshade(edge: 30%) {
+  layer edges mode sobel threshold $edge
   layer invert
   layer blur mode gaussian radius 8
 }
 celshade blend soft_light 60%
 ```
 
-an **alias** is a parametrized single effect — a block is the group version of the same idea. values marked `?` (or `?name`) are placeholders that must be filled when the alias is used; using it without filling one is a validate error. aliases are local to the preset file. use one by its bare name, or as a layer line:
+an **alias** is a parametrized single effect — a sub is the group version of the same idea. values marked `?` (or `?name`) are placeholders supplied at the use site. a `?` hole is optional — leave it out and the parameter is omitted; too many values are dropped silently. `?` is for aliases only — a sub uses declared arguments and `$`. aliases are local to the preset file. use one by its bare name, or as a layer line:
 
 ```
 alias softblur blur mode gaussian radius ?
@@ -72,9 +72,9 @@ softblur 12
 layer softblur radius 12
 ```
 
-a bare name on its own line references whatever the name is — a layer, an alias, or a block. a fade on a reference line replaces the referenced item's fade. `use <name>` stays layer-only (a block or alias there is an error), and `as` is allowed on a single-layer reference but not on a block reference (a block expands to many layers — it can't be named as one layer). one shared namespace per file for layers, blocks, and aliases; names defined inside a block are scoped to that block and don't leak out. `->` is not syntax. `_` is not a placeholder — use `?`.
+a bare name on its own line references whatever the name is — a layer, an alias, or a sub. a fade on a reference line replaces the referenced item's fade. `use <name>` stays layer-only (a sub or alias there is an error), and `as` is allowed on a single-layer reference but not on a sub reference (a sub expands to many layers — it can't be named as one layer). one shared namespace per file for layers, subs, and aliases; definitions may nest, into the one global namespace, in file order — names defined inside a sub do not leak out as locals, they are global from their definition point. `->` is not syntax. `_` is not a placeholder — use `?`.
 
-placeholders are filled positionally or by name (`celshade 30%`, `celshade threshold 30%`); a `name value` pair may name the placeholder or, when unambiguous, its parameter. a filled value is type- and range-checked at the use site, and the error names the value as written (`celshade threshold is 150%, outside its range 0.0 to 1.0`). definitions count 0 toward the 20-layer cap; a block reference counts its expanded layers, an alias or layer reference counts 1.
+arguments are filled positionally or by name (`celshade 30%`, `celshade edge 30%`); a paren-form call takes named + positional pairs (`celshade(edge: 30%)`, `celshade(30%)`). a filled value is type- and range-checked at the use site, and the error names the value as written (`celshade threshold is 150%, outside its range 0.0 to 1.0`). definitions count 0 toward the 20-layer cap; a sub reference counts its expanded layers, an alias or layer reference counts 1.
 
 ## example
 
@@ -84,7 +84,7 @@ layer scanline bands 12 blend normal
 layer ghost_ascii palette wet_socks detector edges cell 10 dim 0.35 blend overlay 0.6
 ```
 
-cel shading — edge detection + colour inversion + gaussian blur, layered with a blend (the first real use case for a block):
+cel shading — edge detection + colour inversion + gaussian blur, layered with a blend (the first real use case for a sub):
 
 ```
 layer edges mode sobel

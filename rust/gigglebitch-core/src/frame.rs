@@ -68,7 +68,7 @@ impl Frame {
     }
 
     /// copy another frame's contents into this one (same dims).
-    /// used for the block snapshot stack's frozen copies.
+    /// used for the sub snapshot stack's frozen copies.
     pub fn copy_from_frame(&mut self, other: &Frame) {
         debug_assert_eq!((self.w, self.h), (other.w, other.h));
         self.data.copy_from_slice(&other.data);
