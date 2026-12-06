@@ -51,21 +51,23 @@ no invented params), and ends with open questions for oz.
   queued-job replacement for both; cancelled renders not visible
   in the ide; single-slow-layer limit fine as is, evaluate later).
   build starts on his word to queue it.
-- [`braced-form-layer-optional.md`](braced-form-layer-optional.md) —
+- [`paren-form-layer-optional.md`](paren-form-layer-optional.md) —
   the `layer` keyword becomes optional and filters can be written
-  in a braced, programmatic form (`blur { radius: 8 } normal 50%`).
-  both decided by oz Dec 5, 2026 (layer optional 18:49 CST; braced
-  form shape 15:18 CST, `as` clarified 18:53 CST, multi-line
+  in a parenthesised, programmatic form (`blur(radius: 8) normal
+  50%`). both decided by oz Dec 5, 2026 (layer optional 18:49 CST;
+  braced form shape 15:18 CST, `as` clarified 18:53 CST, multi-line
   allowed 18:54 CST, commas optional and worth it 19:18 CST).
-  the braced form may span lines, commas inside braces are
-  decorative, the blend after `}` needs no keyword, and the
-  serialiser preserves whichever form a line was written in. the
-  mirror becomes span-based for braced layers. design only,
-  open questions decided Dec 5, 2026 20:18 CST (new layers without
-  `layer`; builder flat-short / braced-long; bot answers both
-  `braces` and `{`; no bare values inside braces — braces are for
-  key-value pairing that scans vertically; serialiser probably
-  never normalises).
+  the form was braces first and became parens Dec 5, 2026 20:28
+  CST — parens disambiguate a filter arg list from a block
+  definition, `{` stays block-only; pairs are separated by a
+  comma, a newline, or both, never neither. the blend comes after
+  the closing paren, and the serialiser preserves whichever form
+  a line was written in. the mirror becomes span-based for paren
+  layers. design only, open questions decided Dec 5, 2026 20:18
+  CST (new layers without `layer`; builder flat-short /
+  paren-long; bot answers both `parens` and `(`; no bare values
+  inside parens — parens are for key-value pairing that scans
+  vertically; serialiser probably never normalises).
 
 ## how they relate
 
