@@ -25,7 +25,7 @@ test_api.py, which runs against a server):
     zero-width uniform draw used to panic — rng.rs guard)
   - parity effects: all 8 render through rust; the python path
     raises a clean rust-only error for them
-  - blocks: the cel-shading block renders through rust and is
+  - subs: the cel-shading sub renders through rust and is
     deterministic; the flat cel stack renders too
   - registry conformance: EFFECTS == primitives.json effects (29),
     every registry effect renders one layer through rust
@@ -250,16 +250,16 @@ def main():
         check("python path raises cleanly for a parity effect",
               "rust core only" in str(e), str(e)[:120])
 
-    # ---- blocks ----
-    blk = ("block celshade {\n"
-           "  layer edges mode sobel threshold 30%\n"
+    # ---- subs ----
+    blk = ("sub celshade(edge: 30%) {\n"
+           "  layer edges mode sobel threshold $edge\n"
            "  layer invert\n"
            "  layer blur mode gaussian radius 8\n"
            "}\n"
            "celshade blend soft_light 60%")
     a = _render_rust(blk, img)
     b = _render_rust(blk, img)
-    check("cel-shading block renders through rust, deterministic",
+    check("cel-shading sub renders through rust, deterministic",
           a.size == (1200, 800) and a.tobytes() == b.tobytes())
 
     # ---- registry conformance: one layer per effect through rust ----

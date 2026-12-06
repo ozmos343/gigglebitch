@@ -327,7 +327,7 @@ def main():
         # proof it moves no pixel: for each case the final raw RGB
         # part of the preview stream must hash-identically match
         # the buffered /render pixels, and the frame count must be
-        # one per fx op plus one per block exit.
+        # one per fx op plus one per sub exit.
         for name, dsl_text, w, hgt in CASES:
             dsl = _dsl_for((name, dsl_text, w, hgt))
             img = _tower(w, hgt)

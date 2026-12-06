@@ -180,9 +180,9 @@ def main():
           not errs and layers and layers[0].params["radius"].value == 12,
           str(errs))
     layers, defs, errs = parse_ok(
-        "block celshade {\n  edges(mode: sobel, threshold: ?)\n  invert\n"
+        "sub celshade(edge) {\n  edges(mode: sobel, threshold: $edge)\n  invert\n"
         "  blur(mode: gaussian, radius: 8)\n}\ncelshade 30%\n")
-    check("paren: block with ? in parens",
+    check("paren: sub with $ in parens",
           not errs and layers and len(defs) == 1, str(errs))
     # trailing comma before ) is fine
     layers, _, errs = parse_ok("blur(radius: 8,)\n")
@@ -289,7 +289,7 @@ def main():
     check("error: ? outside a definition, in parens",
           parse_err("blur(radius: ?)\n") == [
               "dsl:1:14: '?' is a placeholder — it can only appear inside "
-              "a block or alias definition"],
+              "an alias definition"],
           str(parse_err("blur(radius: ?)\n")))
     check("error: duplicate param in parens",
           parse_err("blur(radius: 8, radius: 9)\n") == [
@@ -304,7 +304,7 @@ def main():
               _cap_error("\n".join("blur(radius: 8)" for _ in range(21)))),
           "")
     check("cap: definitions still count 0",
-          count_layers("block celshade {\n  edges(mode: sobel)\n}\n"
+          count_layers("sub celshade {\n  edges(mode: sobel)\n}\n"
                        "celshade\n") == 1, "")
 
     # ---------- compile + render ----------

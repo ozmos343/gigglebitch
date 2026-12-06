@@ -473,8 +473,8 @@ def main():
     check("registry: dsl_syntax is the new syntax",
           "layer <effect>" in reg["dsl_syntax"] and "param=value" not in reg["dsl_syntax"]
           and "| blend" not in reg["dsl_syntax"], "")
-    check("registry: keywords layer/use/as/block/alias/?/blend/fade/mode/parens",
-          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode", "parens"],
+    check("registry: keywords layer/use/as/sub/alias/?/$/!/blend/fade/mode/parens",
+          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "sub", "alias", "?", "$", "!", "blend", "fade", "mode", "parens"],
           str([k["name"] for k in reg.get("keywords", [])]))
 
     # ---- POST /dsl/validate, when a server answers ----

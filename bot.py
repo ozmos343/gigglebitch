@@ -444,7 +444,15 @@ def _resolve_dsl_query(reg, query, customs=None):
     if q in ("fade", "fades"):
         return _fmt_fade(reg)
     if q in ("syntax",):
-        return ("**dsl syntax**\n" + reg.get("dsl_syntax", "") + "\n\n"
+        # the registry's dsl_syntax is the model-facing reference and
+        # runs long with the subs paragraph — a single discord message
+        # caps at 2000 chars, so the syntax reply carries the core
+        # syntax and points at the sub/alias entries for the rest.
+        # the registry text itself stays verbatim (spec §5).
+        full = reg.get("dsl_syntax", "")
+        head = full.split("a sub is a named group")[0].rstrip()
+        return ("**dsl syntax**\n" + head + "\n\n"
+                "subs and aliases: /dsl sub, /dsl alias\n\n"
                 "example:\n```\nlayer channel_shift amount 3% blend screen 80%\n"
                 "layer scanline bands 12 blend normal\n```")
     if q in ("parens", "paren", "("):

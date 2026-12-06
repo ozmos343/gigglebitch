@@ -15,7 +15,7 @@ checks:
   - determinism: same arrays twice give identical bytes
   registry + parser:
   - registry blends == engine blends (20, every one with a description)
-  - keywords are layer/use/as/block/alias/?/blend/fade/mode, blend first;
+  - keywords are layer/use/as/sub/alias/?/$/!/blend/fade/mode, blend first;
     dsl_syntax says blend is preferred and fade is a synonym
   - `blend` and `fade` parse to the same blend + opacity, render
     byte-identical (same seed), and the serialiser keeps the word the
@@ -188,9 +188,9 @@ def _engine_checks():
           {b["name"] for b in reg["blends"]} == set(BLENDS)
           and len(reg["blends"]) == 20
           and all(b.get("description") for b in reg["blends"]), "")
-    check("registry: keywords layer/use/as/block/alias/?/blend/fade/mode/parens, blend first",
+    check("registry: keywords layer/use/as/sub/alias/?/$/!/blend/fade/mode/parens, blend first",
           [k["name"] for k in reg.get("keywords", [])]
-          == ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode", "parens"], "")
+          == ["layer", "use", "as", "sub", "alias", "?", "$", "!", "blend", "fade", "mode", "parens"], "")
     check("registry: dsl_syntax prefers blend, fade is a synonym",
           "blend screen 80%" in reg["dsl_syntax"]
           and "fade is accepted as a synonym for blend" in reg["dsl_syntax"], "")
