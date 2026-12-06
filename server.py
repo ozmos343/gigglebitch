@@ -1012,8 +1012,9 @@ async def upload_library_entry(
     try:
         if scope == "global":
             # global library: one shared namespace, keyed by "global",
-            # adder recorded as shared_by. starts empty; the demo tower
-            # is deliberately NOT seeded into it.
+            # adder recorded as shared_by. the demo tower IS seeded into it
+            # on first start (store.seed_global_library, idempotent);
+            # the global library otherwise starts empty.
             entry = store_library_entry("global", "global", base_id, png_bytes,
                                         source_id=None, preset=None, dsl_text=None,
                                         seed=None, slug=None, guild_id=None,

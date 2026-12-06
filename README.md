@@ -1,486 +1,82 @@
-# gigglebitch api + discord bot
+# gigglebitch
 
-one engine, many frontends. the python gigglebitch engine renders, the web
-ui and the discord bot both just call this api. the js engine in
-`~/workspace/vercel-apps/gigglebitch/index.html` is retired as the
-renderer — a copy is retained under `legacy-js-engine/` for reference,
-and the web frontend itself was not deleted or touched.
+the gigglebitch api — the python gigglebitch engine, served over http.
+one engine, many frontends: the discord bot, the web ui, and the cli all
+call this api, and none of them renders anything itself.
 
-canonical engine decision (oz, 2026-12-04): python gigglebitch.
-the js and python engines are close dialects, not pixel-identical;
-oz confirmed no preexisting art he knows of was made with the js
-engine, so switching dialects is fine.
+fastapi, python 3.12, version 0.4.0. live at
+`https://api.casuconsulto.click` (and directly at
+`http://54.204.96.124:8000` on the box). the engine is the installed
+`gigglebitch` package from the
+[gigglebitch-core](https://github.com/ozmos343/gigglebitch-core)
+repo — this repo holds no engine code, it wraps the engine and adds
+the http layer, the storage, the preset builder, and the cli.
 
-rust core (Dec 5, 2026): the engine core is also implemented in
-rust (the gigglebitch-core repo, `rust/gigglebitch-core/`, pyo3,
-design in `specs/rust-engine-core-design.md`), live via the flag
-`GIGGLE_RUST_CORE=1`. python remains the default when the flag is
-unset. the rust core adds 8 glitché-parity effects
-(`grayscale`, `pixelate`, `rotate`, `mirror`, `lcd`, `polygon`,
-`noise`, `scan`) that render only with the flag on; on the python
-path they raise a clean rust-only error. `/health` reports the
-live engine string and a `rust_core` dict (`available`, `enabled`).
-29 effects, 20 blends, 77 presets.
+## why this exists
 
-standalone renderer (Dec 5, 2026): the same rust core served as
-its own process (gigglebitch-core repo,
-`rust/gigglebitch-core/src/bin/gigglebitch-renderer.rs`,
-`systemd/gigglebitch-renderer.service`, 127.0.0.1:18081) so the
-python API's ~150 MB baseline no longer sits inside the render
-peak. opt-in via `GIGGLE_RENDERER_URL=http://127.0.0.1:18081`
-— when set, renders try the sidecar first and fall back to the
-in-process extension and then the python engine on fast failures
-(a sidecar timeout raises instead of falling back; the API's 60s
-clock is already spent). `/health` reports a `renderer` dict
-(`mode`: `python` / `rust-in-process` / `rust-sidecar`, plus the
-sidecar's configured/available state). the sidecar holds no
-secrets and reads no `.env`; it is capped at 512 MB by its
-systemd unit so a pathological render dies alone.
+gigglebitch is a glitch layer composer: stack up to 20 layers of
+effects (scanlines, ascii art, channel shifts, jpeg corruption,
+pixel sorting, blur, edge detection, and the rest), each with its
+own blend, and render an image through the stack. the discord bot,
+the web ui, and the cli all needed the same renders, the same
+presets, the same library, and the same dsl. so the engine moved
+behind an api, and the frontends became thin clients over it. the
+api is the product surface; the engine is a library it wraps.
 
 ## what is here
 
-- `server.py` — fastapi api wrapping the installed gigglebitch engine
-  (the `gigglebitch` package, from the gigglebitch-core repo —
-  see `requirements.txt`)
+- `server.py` — the fastapi app: routes, auth, render, library,
+  presets, palettes, the builder session api
+- `store.py` — sqlite storage: library + presets + palettes in
+  `$GIGGLE_DATA_DIR/giggle.db`, image bytes as content-addressed
+  blobs under `$GIGGLE_DATA_DIR/blobs/`
+- `builder.py` — the preset builder backend: sessions, turns,
+  harness model negotiation, registry prompt
 - `cli.py` — the gigglebitch cli, a thin client over the api
-  (like the discord bot, which lives in its own repo,
-  gigglebitch-bot)
-- `store.py` — sqlite storage: library + presets + palettes metadata in `$GIGGLE_DATA_DIR/giggle.db`, image blobs content-addressed under `$GIGGLE_DATA_DIR/blobs/`
-- the 69 shipped `.glitch` files live in the engine package
-  (`gigglebitch/shipped_presets/`) — the read-only seed source for
-  the global preset layer, via `store.seed_globals`
-- `data/presets-user/`, `data/presets/user/`, `data/presets/server/`, `data/library/` — LEGACY file layout, migration sources only. live data is NOT here anymore (see "storage" below)
-- `legacy-js-engine/` — retained js renderer + note
-- `systemd/` — draft units for the ec2 box (not deployed)
-- `test_api.py` — verification script against a running api
-- `test_library.py` — verification script for the library + scoped presets
-- `requirements.txt` — pinned; python 3.12
+  (`python cli.py run`, never renders locally)
+- `DSL-CHEAT-SHEET.md` — the full dsl reference, generated from
+  the engine registry; served live at `GET /dsl/cheat-sheet`
+- `specs/harness-accounting-design.md` — a design doc for the
+  343-harness ledger (per-model + per-caller accounting), written
+  dec 5, 2026. design only — no code in this repo implements it,
+  it lives here because the builder is the harness's heaviest
+  caller
+- `systemd/gigglebitch-api.service` — the live unit for the ec2
+  box (api only; the discord unit lives in gigglebitch-bot)
+- `deploy/user-data.sh`
+- `data/` — legacy migration sources only (`presets-user/` only).
+  live data is never here — see "storage" below
+- `assets/demo-tower.webp` — the demo image: the render smoke
+  test, the builder's default preview source, and the seed for
+  the global library entry `tower`
+- `requirements.txt` — pinned; the engine comes from
+  gigglebitch-core `@main`
+- `run_api.sh` — run the api locally
+- `test_api.py`, `test_library.py`, `test_builder.py`,
+  `test_storage.py`, `test_palettes.py`, `test_cli.py`,
+  `test_api_effects.py`, `test_api_blends.py`,
+  `test_api_ascii_features.py`, `test_api_dsl_v2.py`,
+  `test_api_blocks.py`, `test_api_sidecar.py`,
+  `test_frontend_api.py` — verification scripts, see "tests" below
 
-## api
-
-base url default `http://127.0.0.1:8000`
-
-| route | what it does |
-| --- | --- |
-| `GET /health` | status, engine, preset/effect counts, whether posts need a token |
-| `GET /` | route list |
-| `GET /presets?include=all\|builtin\|file\|user\|server&user_id=&guild_id=` | list presets (name, source, dsl, layers). with `user_id`/`guild_id` the list is resolved user > server > global, deduped by name; without them it's the legacy flat list (77 shipped + legacy user) |
-| `GET /presets/{name}?user_id=&guild_id=` | one preset, resolved the same way |
-| `GET /effects` | 29 effects with param names/defaults, 20 blends, 4 detectors, palettes |
-| `POST /render` | multipart: exactly one of `image` file / `image_id`, exactly one of `preset`, `dsl`, `dsl_file`; optional `seed` (default 343), `id` (base id for a fresh upload), `slug` (iteration name), `save` (`true` to store), `user_id`, `guild_id`. returns png bytes, with `X-Giggle-Seed`, `X-Giggle-Preset`, `X-Giggle-Layers`, `X-Giggle-Entry-Id`, `X-Giggle-Base-Id`, `X-Giggle-Stored` (`true`/`false`) headers. **ephemeral by default** — nothing is stored unless `id` / `slug` / `save=true` opts in (see below) |
-| `POST /presets` | json `{name, dsl, overwrite?, scope=user\|server, user_id, guild_id}` — validates the dsl first. scoped saves go to sqlite in the user/server layer and may shadow a global name; unscoped saves go to the legacy unscoped layer and still 409 on shipped names |
-| `DELETE /presets/{name}?scope=&user_id=&guild_id=` | delete a scoped (or legacy) preset |
-| `POST /presets/{name}/share` | json `{user_id, guild_id}` — copy a personal preset into the server layer |
-| `POST /palettes` | json `{name, chars, scope=user\|server, user_id, guild_id, overwrite?}` — save a custom palette, 201. a name that matches one of the 16 shipped palettes is a 409, never a shadow |
-| `GET /palettes?include=all\|builtin\|user\|server&user_id=&guild_id=` | list palettes, resolved user > server > global, deduped by name, with a `source` label per row |
-| `GET /palettes/{name}?user_id=&guild_id=` | one palette, resolved the same way, with its layer + characters |
-| `DELETE /palettes/{name}?scope=&user_id=&guild_id=` | delete your own palette (user or server layer). deleting a shipped palette is a 400 — builtins can never be deleted |
-| `POST /palettes/{name}/share` | json `{user_id, guild_id}` — copy a personal palette into the server layer. same collision rule as presets: the server already has that name from someone else → 409, the same contributor may overwrite |
-| `POST /library` | multipart: `image` file + `user_id`, optional `id`, `guild_id`, `scope=user\|server\|global` — store an image directly, no render, 201. this is what `/library add` calls. `scope=server` uploads straight into the guild's library (no personal entry); `scope=global` is owner-gated (see below) |
-| `GET /library?scope=user\|server\|all\|global&owner_id=&guild_id=` | list library entries (metadata only) |
-| `GET /library/{id}` | one entry's metadata. `{id}` may contain slashes, e.g. `tower/vhs_ghost` |
-| `GET /library/{id}/image` | the stored png for an entry |
-| `DELETE /library/{id}?scope=&owner_id=&guild_id=` | delete an entry (only its owner; global entries only their adder) |
-| `POST /library/{id}/share` | json `{user_id, guild_id, copy?}` — reference share by default (linked lifecycle); `copy:true` makes a detached copy |
-| `POST /library/{id}/unshare` | json `{user_id, guild_id}` — remove your entry from the guild's library (does not apply to global entries) |
-
-## image library + scoped presets (2026-12-04)
-
-**library, per user by default — and opt-in saving (2026-12-04).**
-`/glitch` is ephemeral by default: upload, render, png back, nothing
-stored. it only stores when you opt in, any of these ways:
-- `id:` — naming the base keeps it. a fresh upload is stored under
-  that id (or an auto id like `gig-8f3a2c` if you only gave a slug
-  or `save:true`), and the output is stored as `<source>/<slug>`.
-- `save:true` — store it under the auto `gig-xxxxxx` id if you
-  didn't give one.
-- `slug:` — naming the iteration keeps it. a fresh upload with only
-  a slug still stores the original under an auto id, so the chain
-  has a base to hang off.
-
-a stored output is named `<source>/<slug>` with nested lineage:
-`tower/vhs_ghost`, `tower/vhs_ghost/wet_socks`. any stored id can be
-reglitch with `/glitch image_id:<id> …`, so you never re-upload —
-but a reglitch with no `id:` / `slug:` / `save:true` is ephemeral
-too, and that chain step is not stored. the slug is your `slug:` if
-given, else the preset name, else `dsl-<first 6 hex of sha256 of
-the dsl>` for inline dsl. if an id already exists the next one gets
-`/2`, then `/3`: `tower/vhs_ghost`, `tower/vhs_ghost/2`. resolution
-for an `image_id` is your library first, then the guild's server
-library, then the global library (user > server > global). the render reply says plainly whether it was stored
-(`saved as <id>`) or not, and `POST /render` reports it in the
-`X-Giggle-Stored` header too.
-
-**`/library add`** stores an image directly in your library with no
-render: `/library add image:<attachment> id:<optional>` — replies
-with the id (auto `gig-xxxxxx` if you didn't give one). same id
-rules and collision 409 as everywhere else.
-
-**sharing — three ways into the server library, do not collapse them.**
-
-1. **reference (default):** `/library share <id>` — the server entry is a pointer to your personal entry, no byte copy. lifecycle is *linked*: if you delete your personal entry, the server reference goes away too. `/library unshare <id>` removes just the pointer.
-2. **copy:** `/library share <id> copy:true` — the server entry gets its own independent bytes. lifecycle is *detached*: you can delete your personal copy and the server copy stays for everyone else. this is the "gift it and walk away" mode.
-3. **direct server upload:** `/library add scope:server` — the image is stored straight into the guild's library, never creates a personal entry, never pollutes your namespace. only the uploader can delete/unshare it.
-
-the 409 rule still holds: a server id already shared by someone else blocks a share, unless the same contributor overwrites. server cap is 500 rows per server library. server entries are their own namespace, so a server `tower` never collides with your personal `tower`.
-
-**global library.** a third scope, alongside user and server: `library/global/<id>` in the data dir, rows in sqlite with `scope=global`. resolution for an `image_id` is personal first, then server, then global (user > server > global, same as presets) — a personal or server entry with the same id shadows the global one; global never shadows anything. global entries are usable by anyone who can use the bot — they are the experiment pool, so you do not have to upload anything to try it. the demo tower is seeded as global entry `tower` on first start (idempotent), so `/glitch image_id:tower` works out of the box. the global library otherwise starts empty; no other seed images are invented.
-
-add gate, for now: **oz only.** adding to the global library requires the api token (when set) AND a caller id in `GIGGLE_OWNERS` (env var, comma-separated Discord user ids — oz's id; it is not hardcoded anywhere, it must be set in the box `.env`). anyone else gets a clear 403, not a silent personal add. roadmap: the long-term idea is anyone can add, gated by permissions/capabilities / a role-based system — that is NOT built; the owner allowlist is the placeholder a role check can replace later. only the adder can delete a global entry; unshare does not apply to global. global has no per-user cap, just an overall guard of 1000 entries.
-
-**scoped presets, same three layers.** resolution is
-user > server > global (shipped). your presets shadow a server or
-shipped preset of the same name for you; a server preset shadows a
-shipped one for everyone in that server. `/preset save` saves one
-for you, `/preset share` promotes it to the server layer.
-`/glitch` preset autocomplete shows the winning layer for each
-name, e.g. `wet_socks (yours)` / `(server)` / `(global)`.
-
-## custom palettes (2026-12-05)
-
-a custom palette is a named character string, darkest to brightest,
-saved like a preset — same three layers, same resolution
-(user > server > global), same store. the global layer is the 16
-shipped palettes from `gigglebitch/filters/ascii.py` (`dense`, `sparse`,
-`brutal`, `matrix`, `baroque`, `wet_socks`, `wet_socks_2`,
-`liturgical`, `meat_printer`, `aphasia`, `low_tide`, `braille_fog`,
-`debt`, `static_litany`, `moth_ball`, `phoneme_soup`), which can
-never be overwritten or deleted: saving a custom palette with a
-shipped name is a 409, and deleting one is a 400.
-
-- **sqlite is the source of truth.** the 16 shipped palettes are
-  seeded into the `palettes` table on startup as system rows
-  (`scope=global`, `owner_id='system'`, `system=1`) — idempotent,
-  re-running refreshes the characters and inserts nothing twice.
-  the engine's `PALETTES` dict is only the seed data for that, plus
-  the standalone fallback for direct engine use (unit tests). the
-  api render path never mutates it: it resolves a palette name
-  through the store and hands the resolved characters to the engine
-  explicitly, on the effect's `palette_chars` attribute — the
-  compiled pipeline carries the characters, the global dict is
-  never touched. `GET /palettes` and `GET /builder/primitives`
-  list from the store (system rows labelled `system`/`global`).
-  `/health` reports `system_palettes` (16) and `custom_palettes`.
-- **validation:** name lowercase `[a-z0-9-_]`, starts with a letter
-  or digit, max 64 chars (same as preset names). characters 2–16,
-  no control characters, no newlines, at least one non-space char
-  (all spaces draws nothing). duplicate name in the same layer
-  without `overwrite` → 409.
-- **use:** `ascii palette <name>` or `ghost_ascii palette <name>`
-  in a dsl, or in a preset, or in a builder turn. the api resolves
-  the name for the render call's `user_id`/`guild_id` and renders
-  with the saved characters exactly as saved, darkest first. an
-  unknown palette name is a clean 400 naming the palette — the
-  engine's fallback to `dense` on unknown names never leaks through
-  the api. `GET /builder/primitives?user_id=&guild_id=` lists the
-  caller's custom palettes and extends the `ascii`/`ghost_ascii`
-  `palette` values with their names, so the builder model can see
-  and use them.
-- **bot:** `/palette save <name> <characters> | list | delete <name>
-  | share <name>`, mirroring `/preset`. `/palette list` labels the
-  layer (yours / server / shipped). `/dsl query:<name>` resolves
-  custom palettes too and shows their characters.
-- **font note (limitation, documented not invented):** glyphs are
-  drawn with Menlo if installed, otherwise PIL's default font.
-  whether a given character actually renders cannot be detected
-  reliably — PIL's `getmask().getbbox()` reports ink for missing
-  glyphs too (it draws the .notdef box), and fontTools is not
-  installed to read real coverage. so the api does **not** claim
-  per-character coverage: the save response carries a generic
-  `font_note` saying unusual characters (braille, IPA, symbols) may
-  draw blank in some fonts. if a palette looks wrong, try simpler
-  characters first.
-- **storage:** a `palettes` table in the same `giggle.db`
-  (scope, owner_id, name, chars, shared_by, created_at,
-  updated_at, system) — no new database file. verified by
-  `test_palettes.py`, which also proves a custom render leaves the
-  engine's `PALETTES` dict exactly as imported.
-
-## the cli is a client of the api (2026-12-05)
-
-the api is the cli: `cli.py` (`python cli.py run`)
-is a thin client over the api, exactly like the discord bot. it
-never renders through the engine directly — it posts to
-`POST /render` and the api resolves presets/palettes and runs the
-engine. the engine stays a library the api wraps; engine-level
-unit tests can still call it directly, but no product entry point
-(bot, cli) renders through it. (the web frontend still runs the
-js engine in-browser — switching it to the api is outstanding,
-not part of this change.)
-
-```bash
-.venv/bin/python -m gigglebitch.cli run demo.webp -o out.png --preset vhs_ghost
-.venv/bin/python -m gigglebitch.cli run demo.webp -o out.png --text "layer ascii palette inkblot cell 10 fade normal"
-.venv/bin/python -m gigglebitch.cli run demo.webp -o out.png --dsl my.glitch
-```
-
-- **which api:** `--api-url` flag, else `GIGGLE_API_URL` env (same
-  as the bot), else the main instance `http://54.204.96.124:8000`.
-  the main host is the default, never the only option.
-- **auth:** `GIGGLE_API_TOKEN` env, same as the bot — sent as a
-  bearer token when set. a local instance with no token needs none.
-- **identity:** `--user-id` (default `0`) is the id the api
-  resolves presets/palettes for. `0` is the cli's own identity on
-  that instance — its saved palettes/presets live under `0` there.
-  pass your discord id to use your saved stuff instead.
-- **if the configured api is down:** the cli health-checks it
-  first (`GET /health`, 3s timeout). if it is unreachable, the cli
-  starts a local api instance itself — uvicorn on localhost, an
-  ephemeral port, data in `~/.gigglebitch-data` — renders through
-  it, then shuts it down afterwards. `--no-local-api` disables the
-  fallback: unreachable api, hard failure instead. a locally-started
-  instance has its own data — fresh seeds, its own sqlite, not the
-  main instance's library/presets/palettes — so a render works, but
-  your saved stuff from the main instance is not there. point the
-  cli at another instance instead if you need your saved stuff.
-- **tradeoff, stated plainly:** one code path means the cli cannot
-  render with no api at all — unless the fallback starts one. that
-  is the intended consequence, not a bug to work around.
-
-### run your own api instance
-
-anyone can spin up an instance — each instance carries its own
-data (palettes, presets, library) in its own sqlite, not shared
-with the main instance:
-
-```bash
-git clone <this repo> && cd gigglebitch-api
-python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-./run_api.sh   # uvicorn on http://127.0.0.1:8000, data in data-local/
-```
-
-a fresh instance seeds its own 16 system palettes and 77 shipped
-presets into its own sqlite on first start, so it works standalone
-with no setup — point the cli at it with
-`GIGGLE_API_URL=http://127.0.0.1:8000` or `--api-url`. the data dir
-is `$GIGGLE_DATA_DIR` if set, else `data-local/` under the project
-for `./run_api.sh`, or `~/.gigglebitch-data` for a cli-started
-instance. deploys never touch the data dir (see the deploy rule
-under "storage" below).
-
-## percentages in the dsl (2026-12-05)
-
-a `%` after a number means percent: divide by 100. `feedback
-decay 60%`, `ghost_ascii dim 35%`, `channel_shift amount 2%`
-(amount is a fraction of image width, so `2%` is genuinely nicer
-than `0.02`), `fade screen 80%`. `0.5` keeps working everywhere.
-ranges work on either end: `decay 40%..80%`, mixed `decay 0.4..80%`.
-
-- **accepts %:** the float parameters whose natural scale is a
-  fraction — `channel_shift amount`, `ghost_ascii dim`,
-  `ghost_ascii glyph_opacity`, `feedback decay`, `sine_warp amp`,
-  `moire amp`, `voronoi_shatter max_shift`, `automata thresh`,
-  `automata density`, `chroma_drift drift`, `ascii` / `ghost_ascii
-  jitter` — plus blend opacity.
-  marked `"percent": true` in `primitives.json`, enforced by the
-  same table in `gigglebitch/dsl.py`, surfaced to the builder model in
-  the system prompt.
-- **does not accept %:** all int parameters; `pixel_sort thresh`
-  (0–255 luminance, not a fraction); `sine_warp wavelength`
-  (pixels); `moire freq` (a frequency) and `moire angle` (radians);
-  bool / enum parameters. a `%` there is a clean 400 naming the
-  parameter.
-- **range-checked after conversion:** a `%` value must land inside
-  the parameter's documented range — `decay 150%` is 1.5, outside
-  0 to 1, so 400. since the Dec 5 range audit (see
-  `specs/param-range-audit.md`), plain floats are checked against
-  the same table — `decay 1.5` is a 400 too, naming the parameter.
-  the nine %-params now all read 0 to 1, and the other ranges were
-  widened to honest values (e.g. `scanline bands` 1 to 100,
-  `bit_plane plane` 0 to 7, `sine_warp wavelength` 5 to 2000);
-  every shipped preset value falls inside the new ranges, so
-  nothing shipped breaks. `50 %` with a space is a 400.
-- a preset saved with `decay 60%` re-parses to `0.6`; `%` renders
-  byte-identical to the plain-float form at the same seed. verified
-  by `test_api.py` (including all 77 shipped presets still parsing).
-
-## the dsl (2026-12-05)
-
-one line = one layer. a layer line reads `layer <effect> <param>
-<value> ...` — no `=` anywhere, values follow their parameter as a
-bare word — with an optional `as <name>` and a `fade <blend>
-<opacity>` at the end. the fade is the blend: `fade screen 80%` is
-a screen fade at 80%; omit it and the fade is `normal` at `1.0`.
-values carry their meaning: `35%` is a percent, `1/2` a fraction,
-`10px` pixels on pixel parameters (`cell`, `wavelength`, `window`,
-`shift`, `max_gap`, `radius`). ranges keep the `a..b` form and roll
-deterministically from the seed. max 20 layers.
-
-named layers let one preset re-use a layer: `layer ascii palette
-dense cell 10 as grain` then `use grain` later in the same preset —
-a flat copy, not a live link, and the name must be defined before
-it is used. `use preset <name>` inlines another preset's layers,
-resolved user > server > global for the caller, up to 3 deep, no
-cycles. the model prompt, the cheat sheet and `/dsl` all read the
-same registry (`primitives.json`, via `GET /builder/primitives`),
-so the bot's answers and this file cannot drift apart.
-
-errors are `dsl:line:col` with a "did you mean" suggestion — e.g.
-`dsl:2:1: unknown effect 'scnaline' — did you mean 'scanline'?`
-live validation without an image: `POST /dsl/validate` (json `dsl`,
-`seed?`, `user_id?`, `guild_id?`), always 200 — `valid`, `layers`,
-`errors`, `warnings`, and `normalized` (the model written back as
-dsl text, values exactly as written). the web frontend's dsl studio
-uses it for inline errors (see the frontend repo). the full
-reference is `DSL-CHEAT-SHEET.md`, served by `/dsl` with no query.
-
-proof, not assertion: `test_dsl_v2.py` renders all 77 shipped
-presets through the new parser and compares against hashes of the
-last renders under the previous parser (`test_v1_baseline.json`,
-same image, seed 343). 54 are byte-identical; the 23 that differ
-all use `automata`, whose `density` is now a true probability
-(default 0.5 flips half the cells, not 5% — a deliberate change,
-not a regression; `mildew_sonata` still matches because its
-automaton converges either way). the converter that moved the
-presets over lives at `gigglebitch/convert_v1.py` (`python -m
-gigglebitch.convert_v1 file.glitch`, or stdin to stdout) — a migration
-tool, not a documented feature.
-
-## blur, edges, invert (2026-12-05)
-
-three new effects, 21 total — the second half of the photoshop
-drop-in, after the blends. all three are in `primitives.json`, so
-the builder prompt, `/dsl` and the frontend autocomplete learn them
-with no code change anywhere else.
-
-- `blur` — parametric blur, one effect with a `mode`: `gaussian`
-  (everyday soft focus, Pillow GaussianBlur), `box` (cheap flat
-  average, Pillow BoxBlur), `motion` (smear along `angle` in
-  degrees, 0 horizontal / 90 vertical, shift-and-add so memory
-  stays flat at any radius), `radial` (zoom blur out from the image
-  centre, 10 samples along each ray). `radius` is pixels, no cap —
-  nothing breaks up to 500 (measured Dec 5, 2026: gaussian/box/
-  radial flat vs radius, motion ~2 s at radius 200 full res,
-  ~5.5 s at 500; previews at 800px stay under a second). motion
-  is the slow/heavy one at large radius and full res. radius is
-  NOT a %-param (`radius 8%` is a 400) and angle is degrees, not
-  percent either.
-- `edges` — edge detection, first pass (canny is step two, not
-  here). modes `sobel | scharr | prewitt | roberts | laplacian`,
-  all single-convolution, numpy only, verified against their
-  standard kernels on a synthetic step edge. output is a grayscale
-  edge map as a layer, so it blends like anything else. magnitudes
-  are normalised per kernel's theoretical max, so `threshold` 0–1
-  means the same thing in every mode; `threshold` accepts %
-  (`threshold 50%` is 0.5). `invert` (bool, default false) flips
-  the map to black edges on white.
-- `invert` — 255 minus the value on every channel, no params.
-  a partial inversion is the blend opacity. double invert is
-  identity (verified byte-identical).
-
-cel shading — the first real use case for a block, edge detection +
-colour inversion + gaussian blur layered with a blend:
-
-```
-layer edges mode sobel
-layer invert blend screen 50%
-layer blur mode gaussian radius 8
-```
-
-verified end to end (`test_effects.py`, 79 checks): known vectors
-for every mode, flat-field identity, motion direction, radial
-centre sharpness, double-invert identity, determinism at fixed
-seed, and the cel-shading stack rendering at 1200px and full res,
-byte-identical on repeat.
-
-## storage — sqlite, on the api side (2026-12-05)
-
-this is the fix for a real data loss (2026-12-04): the library used to live inside the deploy tree as png files + `index.json`, and a deploy rsync with `--delete` mirrored the local empty library onto the box and deleted a live entry. live data now lives **outside the deploy tree**, in `$GIGGLE_DATA_DIR` (`/home/ubuntu/gigglebitch-data` on the box, `data-local/` under the project locally, never in git):
-
-```
-$GIGGLE_DATA_DIR/
-  giggle.db                  — the single sqlite file (library + presets + palettes tables)
-  blobs/<first 2 hex>/<blob id>.png   — image bytes, content-addressed by sha256
-  builder/sessions.json, builder/images/, builder/previews/
-  legacy/                    — old data/ moved here before the first sqlite deploy
-```
-
-- **library:** metadata in sqlite (`library` table: scope, owner, id, guild, source, preset, dsl, seed, slug, shared_by, created_at, dimensions, bytes, blob id, share mode, ref source). png bytes live in `blobs/`, one blob per content hash; a blob file is deleted only when its refcount hits zero (last referencing row gone). reference shares point at the *same* blob as the personal entry; copy shares get their *own* blob id (same bytes, separate blob). the human-readable id/lineage (`tower/vhs_ghost`) is the addressing; blobs are internal.
-- **presets:** dsl text in sqlite only (`presets` table) — no preset files in the data dir. the 69 shipped `.glitch` files in the installed engine package
-(`gigglebitch/shipped_presets/`) are the read-only seed source for
-the global layer, refreshed on startup (idempotent).
-- **palettes:** character strings in sqlite only (`palettes` table: scope, owner_id, name, chars, shared_by, system) — no palette files anywhere. the 16 shipped palettes are seeded as system rows (`scope=global`, `owner_id='system'`, `system=1`) from the engine (`gigglebitch/filters/ascii.py` `PALETTES`), which is only the seed source — the table is the global layer.
-- **migration:** on first start, legacy files are imported if found — in `$GIGGLE_DATA_DIR/legacy/` first, then `<code>/data/` — library `index.json` + pngs, `presets-user/*.glitch`, `presets/user/<uid>/*.glitch`, `presets/server/<gid>/*.glitch`, builder sessions. ids, lineage, owner, and scope are preserved; legacy files are left alone, never deleted; re-running imports nothing twice. `/health` reports the last migration.
-- **deploy rule — the one that matters:** deploys rsync the code tree and **exclude the data dir entirely, never `--delete` on it**. the deploy command is `rsync -a --exclude=.venv --exclude=__pycache__ --exclude=.env --exclude=data-local --exclude=data/library --exclude=data/presets-user --exclude=data/presets/user --exclude=data/presets/server --exclude=data/builder <src>/ <dst>/` — no `--delete` at all. live data is never in the rsync source, so a deploy cannot wipe it, even with `--delete` (verified by `test_storage.py`, which runs the old wipe-y command and asserts the entries survive).
-
-**limits / safety.** ids are validated strictly — lowercase
-`[a-z0-9_-]` segments, max 8 segments, no `..`, no absolute paths,
-so no path traversal out of the data dir. max 100 library
-entries per user, 500 per server, 1000 total global; the existing render limits still
-apply (10mb image, 4096px, 20 layers, 60s). deleting an entry
-removes just that step — its children in a chain stay addressable. deleting a personal entry also removes its reference shares (linked lifecycle); copy and direct server entries are detached and stay.
-
-dsl format, exactly as gigglebitch defines it (one line = one layer):
-
-```
-layer <effect> <param> <value> ... [as <name>] [fade <blend> [<opacity>]]
-layer <name> as <effect> <param> <value> ...
-use <name>                  — re-use a named layer (flat copy)
-use preset <name>           — inline another preset's layers
-```
-
-blank lines and `#` comments are ignored. `a..b` ranges roll
-deterministically from the seed; values carry their meaning
-(`35%` is a percent, `1/2` a fraction, `10px` pixels on pixel
-parameters). the fade is the blend: `fade screen 80%` at the end
-of a layer line. bad dsl never evals anything — it goes through
-`compile_dsl` and comes back as a clean 400 with
-`{"detail": ..., "errors": [...]}` in `dsl:line:col` form, with a
-"did you mean" suggestion where the registry can offer one. live
-validation without an image: `POST /dsl/validate` (json `dsl`,
-`seed?`, `user_id?`, `guild_id?`) — always 200, `valid` plus
-`errors` and the `normalized` dsl.
-
-limits: image max 10mb, max dimension 4096px, max 20 layers,
-render timeout 60s. unsupported formats (anything outside
-png/jpeg/webp/bmp/gif) are rejected 400.
-
-auth: if `GIGGLE_API_TOKEN` is set in the environment, mutating calls
-need it — `POST /presets` + preset/palette/library writes, deletes
-and shares, and builder session creation/turns/save/reset/close.
-auth is `Authorization: Bearer <token>` (preferred) or `?token=<token>`
-for clients that need it. renders are public by design: an ephemeral
-`POST /render` needs no token, so the web frontend can render with
-nothing held in the browser. a render only needs the token when it
-stores something (`id:` / `slug:` / `save=true` with a `user_id`).
-`GET`s stay open so the web ui can list presets/effects without a
-secret. local dev runs with no token set.
-
-tradeoff, stated plainly: a token in a query string can land in
-access logs, so the header stays the preferred way for anything
-authenticated. and unauthenticated renders are public by design on
-this box — anyone can burn render time. the box is a t3.micro (1
-vCPU, 1gb ram); a single render occupies one cpu for roughly 0.1–6s
-depending on preset and size (measured dec 4, 2026: 0.11–1.61s at
-1200px, up to 5.48s at 1920×1280 for the heaviest preset), so
-concurrent renders queue behind each other. that exposure is
-accepted — no rate limiting is built in.
-
-the web frontend talks to the api at `https://api.casuconsulto.click`
-(caddy on the box terminates tls and reverse-proxies to
-127.0.0.1:8000). the frontend's api base is configurable: `?api=<url>`
-wins, else `window.GIGGLE_API_URL`, else that host. the browser holds
-no token — preset saving to the api from the web is not available;
-save downloads a `.glitch` file instead.
-
-determinism: gigglebitch derives each step's rng from
-`hash((seed, step, effect_name))`, and python randomises string
-hashing per process unless `PYTHONHASHSEED=0`. the run scripts and
-the systemd units both set it. verified 2026-12-04: the same preset
-+ seed renders byte-identical across a server restart with it set
-(`vhs_ghost`, seed 343, sha256 `4ca1cd16eccdee17cbf8858a06c5bb535a07799df3a9d40c249ea093724d6a55`).
-without it, repeats inside one running server are still identical,
-but restarts can differ. do not drop that env var.
+what is not here: the engine (`gigglebitch-core`), the discord bot
+(`gigglebitch-bot`), the web frontend (`gigglebitch-web`). all
+three are separate repos — see "who calls this api" below.
 
 ## run locally
 
 ```bash
-cd ~/workspace/gigglebitch-api
+git clone https://github.com/ozmos343/gigglebitch.git
+cd gigglebitch
 python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
-cp .env.example .env   # optional; leave DISCORD_TOKEN blank until you have it
-./run_api.sh           # uvicorn on http://127.0.0.1:8000
+cp .env.example .env   # optional; leave the token blank for local dev
+./run_api.sh           # uvicorn on http://127.0.0.1:8000, data in data-local/
 ```
+
+`run_api.sh` sets `PYTHONHASHSEED=0` (see "determinism" below),
+loads `.env` if present, and binds `$GIGGLE_API_HOST` /
+`$GIGGLE_API_PORT` (defaults `127.0.0.1` / `8000`).
 
 in another terminal:
 
@@ -493,247 +89,709 @@ render a test image:
 
 ```bash
 curl -o /tmp/glitched.png \
-  -F image=@~/workspace/vercel-apps/gigglebitch/assets/demo-tower.webp \
+  -F image=@assets/demo-tower.webp \
   -F preset=vhs_ghost -F seed=343 \
   http://127.0.0.1:8000/render
 file /tmp/glitched.png   # PNG image data, 1920 x 1280
 ```
 
-## test
+a fresh instance seeds its own 16 system palettes, 77 shipped
+presets, and the global `tower` library entry into its own sqlite
+on first start, so it works standalone with no setup — point the
+cli at it with `GIGGLE_API_URL=http://127.0.0.1:8000` or
+`--api-url`. the data dir is `$GIGGLE_DATA_DIR` if set, else
+`data-local/` under the project for `./run_api.sh`, or
+`~/.gigglebitch-data` for a cli-started instance. deploys never
+touch the data dir (see the deploy rule under "storage" below).
+
+## configuration
+
+copy `.env.example` to `.env`. never commit a real `.env`.
+
+| variable | what it does |
+|---|---|
+| `GIGGLE_API_HOST` | bind host for `run_api.sh` (default `127.0.0.1`) |
+| `GIGGLE_API_PORT` | bind port for `run_api.sh` (default `8000`) |
+| `GIGGLE_API_TOKEN` | if set, mutating calls need `Authorization: Bearer <token>` (see "auth"). leave empty for local dev |
+| `GIGGLE_DATA_DIR` | live data dir (sqlite + blobs + builder files). on the ec2 box this is `/home/ubuntu/gigglebitch-data`; locally it defaults to `data-local/` under the project. never point it at the code tree's `data/` — that is the deploy tree |
+| `GIGGLE_OWNERS` | comma-separated discord user ids allowed to add to / delete from the global library. oz only, for now — the long-term idea is a role-based gate, which replaces this list. oz's discord user id must be set here on the box; it is not hardcoded anywhere. empty means nobody can add globally |
+| `GIGGLE_RUST_CORE` | `1` enables the in-process rust core (see "the engine underneath") |
+| `GIGGLE_RENDERER_URL` | url of the standalone rust renderer sidecar, e.g. `http://127.0.0.1:18081`. unset means no sidecar |
+| `HARNESS_URL` | the 343-harness the builder calls (default `http://127.0.0.1:18085` — the ssh tunnel on the ec2 box) |
+| `GIGGLE_API_URL` | used by the cli (and the bot) to pick which api to call. default is the main instance, `http://54.204.96.124:8000` |
+| `PYTHONHASHSEED` | must be `0` — see "determinism" below |
+
+## api
+
+base url default `http://127.0.0.1:8000`. cors is open (`*`) —
+the web frontend calls this from the browser.
+
+| route | what it does |
+|---|---|
+| `GET /health` | status, engine, preset/effect counts, whether writes need a token, storage + data dir, library/blob/palette counts, last migration, builder sessions, harness url |
+| `GET /` | the route list |
+| `GET /presets?include=all\|builtin\|file\|user\|server&user_id=&guild_id=` | list presets (name, source, dsl, layers). with `user_id`/`guild_id` the list is resolved user > server > global, deduped by name; without them it is the legacy flat list (77 shipped + legacy user presets, builtins winning on collision) |
+| `GET /presets/{name}?user_id=&guild_id=` | one preset, resolved the same way |
+| `GET /effects` | 29 effects with param names/defaults, 20 blends, 4 detectors, palettes, `max_layers` |
+| `POST /dsl/validate` | json `dsl`, `seed?`, `user_id?`, `guild_id?` — compile + 128px dry-run, no image in or out. always 200: `valid`, `layers`, `errors` (`dsl:line:col`), `warnings`, `normalized` |
+| `GET /dsl/cheat-sheet` | the full dsl cheat sheet as markdown — what the discord bot sends for `/dsl`. no `/dsl` route exists |
+| `POST /render` | multipart: exactly one of `image` file / `image_id`, exactly one of `preset`, `dsl`, `dsl_file`; optional `seed` (default 343), `id` (base id for a fresh upload), `slug` (iteration name), `save` (`true` to store), `user_id`, `guild_id`. returns png bytes, with `X-Giggle-Seed`, `X-Giggle-Preset`, `X-Giggle-Layers`, `X-Giggle-Entry-Id`, `X-Giggle-Base-Id`, `X-Giggle-Source-Id`, `X-Giggle-Stored` (`true`/`false`), and `X-Giggle-Warnings` when the dry run warned. **ephemeral by default** — nothing is stored unless `id` / `slug` / `save=true` opts in (see below) |
+| `POST /preview/stream` | multipart: `image` + exactly one of `preset`, `dsl`, `dsl_file`, `seed?` — the per-layer preview stream for the web ide. one `image/jpeg` part per layer (~400px wide), then a final `image/png` part, byte-identical to what buffered `/render` returns for the same input. when the sidecar is unavailable the response is a plain buffered png instead, so the frontend falls back cleanly. no `image_id`, no saving, public like an ephemeral render. (this route is not listed by `GET /` — the root list is stale on this one point) |
+| `POST /presets` | json `{name, dsl, overwrite?, scope=user\|server, user_id, guild_id}` — validates the dsl first (compile + dry-run). scoped saves go to sqlite in the user/server layer and may shadow a global name; unscoped saves (no `user_id`) go to the legacy unscoped layer and still 409 on shipped names. 201 |
+| `DELETE /presets/{name}?scope=&user_id=&guild_id=` | delete a scoped (or legacy) preset |
+| `POST /presets/{name}/share` | json `{user_id, guild_id, overwrite?}` — copy a personal preset into the server layer |
+| `POST /palettes` | json `{name, chars, scope=user\|server, user_id, guild_id, overwrite?, default_mode?}` — save a custom palette, 201. a name that matches one of the 16 shipped palettes is a 409, never a shadow |
+| `GET /palettes?include=all\|builtin\|user\|server&user_id=&guild_id=` | list palettes, resolved user > server > global, deduped by name, with a `source` label per row |
+| `GET /palettes/{name}?user_id=&guild_id=` | one palette, resolved the same way, with its layer + characters + default mode |
+| `DELETE /palettes/{name}?scope=&user_id=&guild_id=` | delete your own palette (user or server layer). deleting a shipped palette is a 400 — builtins can never be deleted |
+| `POST /palettes/{name}/share` | json `{user_id, guild_id, overwrite?}` — copy a personal palette into the server layer. same collision rule as presets: the server already has that name from someone else → 409, the same contributor may overwrite |
+| `POST /library` | multipart: `image` file + `user_id`, optional `id`, `guild_id`, `scope=user\|server\|global` — store an image directly, no render, 201. `scope=server` uploads straight into the guild's library (no personal entry); `scope=global` is owner-gated (see below) |
+| `GET /library?scope=user\|server\|all\|global&owner_id=&guild_id=` | list library entries (metadata only). `user`/`all` need `owner_id`, `server` needs `guild_id` |
+| `GET /library/{id}` | one entry's metadata. `{id}` may contain slashes, e.g. `tower/vhs_ghost` |
+| `GET /library/{id}/image` | the stored png for an entry |
+| `DELETE /library/{id}?scope=&owner_id=&guild_id=` | delete an entry (only its owner; global entries only their adder, or an id in `GIGGLE_OWNERS`) |
+| `POST /library/{id}/share` | json `{user_id, guild_id, copy?, overwrite?}` — reference share by default (linked lifecycle); `copy:true` makes a detached copy |
+| `POST /library/{id}/unshare` | json `{user_id, guild_id}` — remove your entry from the guild's library. does not apply to global entries (400 — delete them instead) |
+| `GET /builder/primitives` | the builder registry: effects, blends, detectors, keywords, dsl syntax — plus the caller's custom palettes folded into the `ascii`/`ghost_ascii` palette values |
+| `GET /builder/models` | the models the builder would pick: free `$0` models in harness order, the 3 cheapest paid ones, and the harness url |
+| `POST /builder/sessions` | multipart: `user_id`, `guild_id?`, `thread_id?`, `image_id?` \| `image` — create a preset-builder session, 201 |
+| `GET /builder/sessions/{id}` | one session |
+| `GET /builder/sessions/by-thread/{thread_id}` | the open session for a discord thread |
+| `POST /builder/sessions/{id}/turn` | json `{user_id, message}` — one builder turn: harness call, validate, 1200px preview. returns the session, the model used, the dsl, turn counts, and the preview url |
+| `GET /builder/sessions/{id}/preview` | the session's latest preview png (`X-Giggle-Session-Id` header) |
+| `POST /builder/sessions/{id}/save` | json `{user_id, name, overwrite?}` — save the session's dsl as one of your presets |
+| `POST /builder/sessions/{id}/reset` | json `{user_id}` — clear the session's dsl and history |
+| `POST /builder/sessions/{id}/close` | json `{user_id}` — close the session |
+
+## auth
+
+if `GIGGLE_API_TOKEN` is set in the environment, mutating calls
+need it — `POST /presets` + preset/palette/library writes,
+deletes and shares, and builder session save. auth is
+`Authorization: Bearer <token>` (preferred) or `?token=<token>`
+for clients that need it. renders are public by design: an
+ephemeral `POST /render` needs no token, so the web frontend can
+render with nothing held in the browser. a render only needs the
+token when it stores something (`id` / `slug` / `save=true` with
+a `user_id`). `GET`s stay open so the web ui can list
+presets/effects without a secret. builder session
+create/turn/reset/close are public by design too — the web chat
+panel has no login and no secret to send, and a turn that 401s
+is a dead panel; the backstops there are the session's own limits
+(20 turns, 24h expiry, 1000 chars per message, 10mb session
+image), and the owner check (a turn from a different id → 403).
+only `/save` is gated, because it writes shared state. local dev
+runs with no token set.
+
+`GET /health` says so honestly: `auth_required_for_writes` is
+whether a token is set, and `public_posts` lists the posts that
+stay public. (an older `auth_required_for_posts` field claimed
+all posts needed a token — that was a lie, fixed dec 5, 2026.)
+
+tradeoff, stated plainly: a token in a query string can land in
+access logs, so the header stays the preferred way for anything
+authenticated. and unauthenticated renders are public by design
+on this box — anyone can burn render time. no rate limiting is
+built in.
+
+## render
+
+`POST /render` is the core of the api. it takes a base image and a
+dsl preset, renders, and returns a png.
+
+required: exactly one of `image` (file) / `image_id` (a library
+entry id), and exactly one of `preset` (a preset name) / `dsl`
+(the dsl text) / `dsl_file` (a `.glitch` file, max 64kb, must be
+valid utf-8). optional: `seed` (default 343), `id` (base id for a
+fresh upload), `slug` (iteration name), `save` (`true` to store),
+`user_id`, `guild_id`.
+
+a base image is capped at 10mb and 4096px per side. renders time
+out at 60 seconds (504), render failure is a 500 with the error in
+the body. the response headers tell you what happened:
+`X-Giggle-Seed`, `X-Giggle-Preset`, `X-Giggle-Layers`,
+`X-Giggle-Entry-Id` (present when stored), `X-Giggle-Base-Id`,
+`X-Giggle-Source-Id`, `X-Giggle-Stored` (`true`/`false`), and
+`X-Giggle-Warnings` (a json array) when the dry run warned.
+
+### ephemeral by default
+
+a render stores nothing unless you ask. it saves only when
+`id` / `slug` / `save=true` is given **and** a `user_id` is
+present — a render with no `user_id` is always ephemeral, and
+`GET /library` never shows anything a render didn't ask to save.
+
+when it does save, the entry's id comes from the `id` if given,
+else the `slug`, else the `preset` name, else a `dsl-<sha256[:6]>`
+slug. the chain is:
+
+- `base id` (e.g. `tower`), then `/` + the slug for an iteration:
+  `tower/vhs_ghost`, `tower/vhs_ghost/2`, `tower/vhs_ghost/3`…
+  (a repeat slug gets a numeric suffix instead of overwriting
+  — every render is a new entry)
+- `id` is a fresh upload's base id; `slug` is an iteration name
+  on the `id` from the source — or the base id from the
+  `image_id` if none is given
+- the iteration is a **new entry**, not an overwrite: an image
+  you rendered never changes under you
+- `X-Giggle-Source-Id` says where the base came from; if the
+  `image_id` was a library id, that entry's `dsl` + `preset` +
+  `seed` are inherited when you don't specify them, so
+  `image_id=<id>` alone re-renders that entry with the default
+  seed (343) — the chain is what turns one image into a family
+  of variations
+
+### rendering the library back through the api
+
+a library entry renders by `image_id` alone. the image bytes
+come from the entry's blob, the preset/dsl/seed come from the
+entry's own metadata, and the result is a new entry — the source
+entry is never modified.
+
+## presets
+
+a preset is a name for a dsl stack. presets are resolved user >
+server > global: a personal preset of the same name shadows the
+server's, which shadows the shipped one. the shipped set is 77
+presets — 69 `.glitch` files from the engine package plus 8
+builtins. a resolved list is deduped by name, and the flat list
+(without `user_id`/`guild_id`) is the legacy view: 77 shipped
+plus your legacy unscoped user presets, builtins winning on
+collision.
+
+saving: `POST /presets` with a `user_id` (and a `guild_id` for a
+server-scope save) stores the preset in sqlite. the dsl is
+validated first — a compile + 128px dry-run failure is a 400.
+a name that already exists in the same layer is a 409 unless
+`overwrite` is given. unscoped saves (no `user_id`) go to the
+legacy unscoped layer and still 409 on shipped names — scoped
+saves may shadow a global name. names must match
+`^[a-z0-9][a-z0-9_-]{0,63}$` (max 64 chars, lowercase letter or
+digit first). `GET /presets` returns each preset's `name`,
+`source`, `dsl`, and `layers`.
+
+sharing: `POST /presets/{name}/share` copies a personal preset
+into the server layer. if the server already has that name from
+someone else, it is a 409; the same contributor may overwrite.
+
+## palettes
+
+a palette is a string of characters, used by the `ascii` and
+`ghost_ascii` effects. 16 are shipped: `dense`, `sparse`,
+`brutal`, `matrix`, `baroque`, `wet_socks`, `wet_socks_2`,
+`liturgical`, `meat_printer`, `aphasia`, `low_tide`,
+`braille_fog`, `debt`, `static_litany`, `moth_ball`,
+`phoneme_soup`. custom palettes are saved the same way as
+presets — `POST /palettes` with `chars` and a `default_mode`,
+resolved user > server > global, deduped by name.
+
+the rules, enforced by the server: characters must be 2–64 long,
+no control characters or newlines, at least one non-space
+character. a name that matches one of the 16 shipped palettes
+is a 409, never a shadow — and deleting a shipped palette is a
+400, never allowed. system palettes can never be overwritten or
+deleted.
+
+a palette's `default_mode` is one of `ramp`, `density`,
+`second`, or `bag`, and it decides how the palette string is
+read when a dsl line does not name a mode itself (per the cheat
+sheet):
+
+- `ramp` (the default when nothing is set): uses the written
+  order — the palette is a hand-ordered ramp, darkest to
+  brightest
+- `density`: sorts the set by measured ink
+- `second`: lets a second detector pick within a band of 3
+  (see `second_detector` — `saturation` or `edges`)
+- `bag`: turns brightness into odds
+
+a `mode <mode>` on a dsl line overrides the saved default for
+that line. overwriting a palette without naming a default mode
+keeps the saved one.
+
+## library
+
+the library is where rendered images live. three scopes:
+
+- **user** — your library, `owner_id` = your discord user id.
+  cap 100 entries
+- **server** — a guild's library, `owner_id` = the guild id.
+  cap 500 entries per server library
+- **global** — one shared namespace, keyed by `"global"`. the
+  demo tower is seeded into it on first start (see below); the
+  global library otherwise starts empty. cap 1000 entries total
+  across all three scopes
+
+resolution for an id is user > server > global — a personal entry
+of the same id wins over the server's, which wins over the
+global one. `GET /library` takes `scope=user|server|all|global`;
+`user`/`all` need an `owner_id`, `server` needs a `guild_id`.
+
+entries are stored as content-addressed blobs under
+`$GIGGLE_DATA_DIR/blobs/<first 2 hex>/<sha256>.png`; a library
+row points at a blob id, and a blob file is deleted only when
+its refcount hits zero. rows that predate the blob system keep
+their old `library/<scope>/<owner>/<id>.png` paths.
+
+### sharing: three ways
+
+1. **share by reference (default):** the server row points at
+   the same blob as the personal entry — no byte copy. lifecycle
+   is linked: deleting the personal entry deletes the server
+   reference too. unshare removes just the pointer.
+2. **share by copy (`copy=true`):** the server row gets its own
+   blob (same bytes, separate blob id). lifecycle is detached:
+   the server copy stays even if the personal entry is deleted.
+3. **upload directly to the server library:** stored straight
+   into the guild's library, never creates a personal entry.
+   only the uploader can delete/unshare it.
+
+global entries: only the adder can delete one (or an id in
+`GIGGLE_OWNERS`). unshare does not apply to global entries
+(400 — delete them instead). the demo tower is seeded as the
+global library entry `tower` on first start, added by the first
+id in `GIGGLE_OWNERS` when set, else the label `"oz"` — the
+seed is idempotent, it never inserts twice.
+
+## the dsl
+
+the dsl is the language the api renders. the full reference is
+`DSL-CHEAT-SHEET.md`, served live at `GET /dsl/cheat-sheet` —
+what follows is the shape of it, not a replacement.
+
+### layers
+
+one line is one layer. max 20 layers (the cap is enforced after
+block/alias expansion — a block reference counts its expanded
+layers toward the cap, but the `layers` count in responses
+counts definitions as 0 and each reference line as 1).
+
+```glitch
+layer channel_shift 8
+layer scanline gap 4
+layer scanline gap 4 as wide_gap
+layer wide_gap blend difference 0.5
+use wide_gap
+```
+
+- `layer <effect> <param> <value>... [as <name>] [blend <blend> [<opacity>]]`
+- `layer <name> as <effect>...` — name-first form
+- a bare name references a layer, alias, or block
+- `use <name>` — layer-only; a block or alias there is an error
+- `use preset <name>` — inlines another preset's layers,
+  resolved user > server > global
+- blank lines and `#` comments are ignored
+- ranges `a..b` roll deterministically from the seed
+- values carry meaning: `35%` percent, `1/2` fraction, `10px`
+  pixels on pixel params (cell, wavelength, window, shift,
+  max_gap, radius)
+- `blend` is a synonym for `fade`; omit it and the blend is
+  `normal` at `1.0`
+
+### blocks and aliases
+
+blocks are named layer groups, defined once at the top of the
+file, referenced by bare name. a block is sealed — inner layers
+see only the previous layer's output, never the block's base —
+and renders against a snapshot of the canvas as it was before
+the block. the reference line's blend is the block's exit blend.
+blocks nest by reference, max depth 3.
+
+```glitch
+block soften {
+  layer blur radius 12
+  layer scanline gap 4
+}
+
+layer channel_shift 8
+soften
+```
+
+placeholders `?` (or `?name`) are filled positionally or by name
+(`celshade 30%`, `celshade threshold 30%`); a filled value is
+type- and range-checked at the use site and the error names the
+value as written; an unfilled placeholder is a validate error.
+a cyclic block is rejected ("uses itself"). a block with no
+placeholders takes no arguments. `as` is allowed on a
+single-layer reference but not on a block reference. one shared
+namespace per file for layers, blocks, and aliases; names
+defined inside a block are scoped to that block. `->` is not
+syntax; `_` is not a placeholder — use `?`.
+
+aliases are named effect invocations, used by bare name or as a
+layer line:
+
+```glitch
+alias softblur blur radius 12
+layer softblur radius 12
+softblur 12
+```
+
+### percentages and ranges
+
+13 params accept `%` values — `channel_shift amount`,
+`ghost_ascii dim`, `ghost_ascii glyph_opacity`, `feedback decay`,
+`sine_warp amp`, `moire amp`, `voronoi_shatter max_shift`,
+`automata thresh`, `automata density`, `chroma_drift drift`,
+`edges threshold`, `ascii`/`ghost_ascii jitter`, and blend
+opacity. values are range-checked after conversion (`decay
+150%` is 1.5, outside 0–1, so 400; plain floats are checked
+against the same table — the dec 5 range audit). `%` is rejected
+on int, enum, bool, pixel, frequency, and angle params, and
+`50 %` with a space is a 400.
+
+errors are `dsl:line:col` with a "did you mean" suggestion.
+`POST /dsl/validate` always returns 200 with `valid`, `layers`,
+`errors`, `warnings`, and `normalized` (the model written back
+as dsl text, values exactly as written).
+
+### automata: a note on `density`
+
+`density` is now a true probability (default 0.05). the dec 5
+fix changed the look of 23 of the 24 shipped presets that use
+automata (mildew_sonata converged identically — deliberate, not
+a regression). presets relying on the default keep the pre-fix
+look.
+
+## effects, blends, detectors
+
+29 effects, 20 blends, 4 detectors. `GET /effects` is the
+source of truth — it returns the list with param names and
+defaults.
+
+the 21 python effects: `channel_shift`, `scanline`,
+`jpeg_corrupt`, `ascii`, `ghost_ascii`, `pixel_sort`,
+`block_displace`, `channel_smear`, `dither`, `feedback`,
+`sine_warp`, `moire`, `voronoi_shatter`, `automata`,
+`chroma_drift`, `bit_plane`, `hist_kidnap`, `row_echo`, `blur`,
+`edges`, `invert`.
+
+the 8 rust-only effects — `grayscale`, `pixelate`, `rotate`,
+`mirror`, `lcd`, `polygon`, `noise`, `scan` — need the rust core
+(`GIGGLE_RUST_CORE=1` or the sidecar). on the python path they
+raise a clean rust-only error. the 21 total was the count
+before the rust effects landed (dec 5, 2026: blur, edges, and
+invert were the three new ones); 29 is the current count.
+
+`blur` modes: gaussian, box, motion, radial. `edges` modes:
+sobel, scharr, prewitt, roberts, laplacian (canny is step two,
+not here). `invert` takes no params.
+
+20 blends: normal, multiply, screen, overlay, difference, add,
+hard_light, darken, lighten, color_dodge, color_burn,
+linear_burn, soft_light, vivid_light, linear_light, pin_light,
+hard_mix, exclusion, subtract, divide. the colour blends
+(hue/saturation/color/luminosity) and dissolve are deferred, not
+implemented.
+
+4 detectors: lightness, darkness, edges, saturation.
+
+the builder registry (`/builder/primitives`) lists the same 29
+effects — it returns the full registry, and its `palettes` list
+is the store's resolved list, so a caller's custom palettes show
+up there.
+
+## the cli
 
 ```bash
-./run_api.sh            # terminal 1 (uses data-local/ under the project)
-.venv/bin/python test_api.py   # terminal 2 — start the server with GIGGLE_OWNERS=111111 for the global-library checks in test_library.py
-.venv/bin/python test_library.py   # library + scoped presets + opt-in saving + three share modes + global scope, cleans up after itself
-.venv/bin/python test_builder.py   # preset builder, starts its own server + stub harness on an isolated data dir
-.venv/bin/python test_storage.py   # sqlite migration + deploy-survival simulation, isolated data dir
-.venv/bin/python test_palettes.py  # custom palettes: store-backed system seed, no PALETTES mutation, share/precedence/builder turns, isolated data dir
-.venv/bin/python test_cli.py       # cli as api client: --api-url / env, custom palette via api, --no-local-api, local-instance fallback, isolated data dir
-.venv/bin/python test_api_effects.py   # api half of the effects checks (engine half in gigglebitch-core/test_effects.py): blur/edges/invert renders, cel-shading stack, isolated data dir
-.venv/bin/python test_api_blends.py     # api half of the blend checks (engine half in gigglebitch-core/test_blends.py)
-.venv/bin/python test_api_ascii_features.py  # api half of the ascii jitter + set-palette checks
+python cli.py run <input> -o <output> --preset <name>
+python cli.py run <input> -o <output> --dsl my.glitch
+python cli.py run <input> -o <output> --text "layer scanline gap 4"
 ```
 
-verified 2026-12-04, all checks passed (see below for the exact run).
-the script checks: health, 77 presets (69 file + 8 builtin),
-29 effects, 20 blends, renders with `vhs_ghost`, `apostle_static`,
-`wet_socks`, inline dsl, and a `.glitch` file upload; repeat render
-byte-identical; different seed differs; bad dsl → 400 with errors;
-unknown preset → 404; no pipeline → 400; save/list/render a user
-preset, then removes the test preset again.
+exactly one of `--preset <name>` / `--dsl <file>` /
+`--text <dsl>`. options: `-s/--seed`, `--api-url`, `--user-id`,
+`--no-local-api`.
 
-## discord bot
+the cli is a thin client over the api — it never renders
+locally. it picks the api in this order: `--api-url`, then
+`GIGGLE_API_URL`, then the main instance
+`http://54.204.96.124:8000`. `GIGGLE_API_TOKEN` from the
+environment is sent as a bearer token when set. it
+health-checks the api first (3s timeout); if unreachable it
+starts a local api instance itself (uvicorn on localhost, an
+ephemeral port, data in `~/.gigglebitch-data`, 15s startup
+timeout) and renders through it, then shuts it down.
+`--no-local-api` disables the fallback (hard failure instead).
+a locally-started instance has its own data — fresh seeds, its
+own sqlite, not the main instance's library/presets/palettes.
+
+two sharp edges: the cli's default seed is **0**, not the api's
+343 — pass `-s` explicitly when you mean 343. and the cli's
+localhost calls never go through a proxy
+(`httpx` with `trust_env=False`).
+
+## the preset builder
+
+one backend, two frontends. the discord bot runs the builder in
+private threads now; the web chat panel is the same session api
+later. a session is `bld-<8 hex>`, stored in
+`$GIGGLE_DATA_DIR/builder/sessions.json`; images in
+`builder/images/`, previews in `builder/previews/`.
+
+`POST /builder/sessions` with `user_id` (+ optional
+`guild_id`, `thread_id`, and exactly one of `image_id` /
+`image`) creates a session. `POST /builder/sessions/{id}/turn`
+with `{user_id, message}` is one turn: the builder asks the
+harness for a model, sends the registry + history + the current
+dsl, validates the reply (compile + 128px dry-run), and renders
+a 1200px preview. the first valid dsl wins; if no candidate
+works the turn fails with the last error and the previous dsl
+is kept — the builder never renders an invalid dsl.
+`POST /builder/sessions/{id}/save` (token-gated) saves the
+session's dsl as one of your presets.
+
+limits: 20 turns per session, 24h expiry, 1000 chars per
+message, 10mb session image, history keeps the last 12 entries
+(6 turns), preview renders at 1200px max dimension. the preview
+source is, in order: an attached image, a library entry
+(remembered as `image_id` — if deleted mid-session the next
+turn fails cleanly naming the entry, never silently falling
+back to the demo tower), or the demo tower
+(`assets/demo-tower.webp`) if neither is given.
+
+model negotiation: the builder asks the harness's
+`GET /v1/models` every turn (cached 10 minutes), tries `$0` in
++ `$0` out models first in harness order (max 3 attempts), then
+the cheapest paid by input+output cost (max 2 attempts) — at
+most 5 models per turn, one repair attempt per model on
+invalid dsl. leading `~` on harness model ids is stripped.
+`harness_chat` runs at temperature 0.3, max_tokens 600.
+
+verified dec 5, 2026: `recursive/flint-latest:free` and
+`baidu/ernie-5.5-flash-preview:free` return valid dsl;
+`liquid/lfm-3-1.7b:free` returns invented syntax and is
+unusable.
+
+ownership: turn/save/reset/close enforce the session owner
+(403 otherwise). the browser mints a stable numeric id
+(localstorage) and sends it as `user_id`.
+
+## the engine underneath
+
+the engine is the installed `gigglebitch` package from
+gigglebitch-core — no vendored engine tree in this repo. two
+rust paths exist on top of the python engine:
+
+- **in-process rust core** — `GIGGLE_RUST_CORE=1` loads the
+  compiled extension into the api process
+- **standalone sidecar** — `GIGGLE_RENDERER_URL` points at the
+  renderer from gigglebitch-core (live at
+  `http://127.0.0.1:18081` on the box). renders try the sidecar
+  first, fall back to the in-process extension then the python
+  engine on fast failures; a sidecar timeout raises instead of
+  falling back. the sidecar holds no secrets and reads no `.env`
+
+`GET /health` reports `renderer.mode` (`python` /
+`rust-in-process` / `rust-sidecar`) and the sidecar's
+`configured` / `url` / `available`, plus `rust_core`
+`available` / `enabled` — so you can see which engine is
+actually answering without guessing.
+
+## storage
+
+everything live lives under `$GIGGLE_DATA_DIR` — on the box,
+`/home/ubuntu/gigglebitch-data`. never point it at the code
+tree's `data/` — that is the deploy tree, and live data there
+would be wiped by a deploy.
+
+- `$GIGGLE_DATA_DIR/giggle.db` — one sqlite file (wal mode,
+  foreign keys on). tables: `library` (scope, owner_id, id,
+  guild_id, source_id, preset, dsl, seed, slug, shared_by,
+  created_at, width, height, bytes, path, blob_id, mode, ref_of),
+  `presets` (scope, owner_id, name, dsl, source, created_at,
+  updated_at), `meta`, `palettes` (scope, owner_id, name, chars,
+  shared_by, created_at, updated_at, system, default_mode)
+- `$GIGGLE_DATA_DIR/blobs/<first 2 hex>/<sha256>.png` —
+  content-addressed image bytes; a library row points at a
+  blob id, a blob file is deleted only when its refcount hits
+  zero
+- `$GIGGLE_DATA_DIR/builder/sessions.json`,
+  `builder/images/`, `builder/previews/` — builder sessions
+- `$GIGGLE_DATA_DIR/legacy/` — the migration source on the box
+
+migration runs on startup, is idempotent, and never deletes
+anything: it imports legacy files from
+`$GIGGLE_DATA_DIR/legacy/` first, then `<code>/data/`,
+including `library/index.json` + pngs,
+`presets-user/*.glitch` (legacy unscoped user presets),
+`presets/user/<uid>/*.glitch`,
+`presets/server/<gid>/*.glitch`, and builder sessions. stored
+user/server presets get a one-shot dsl migration through the
+engine's `convert_v1` (engine package). `GET /health` reports
+the last migration.
+
+the deploy rule, learned the hard way: deploys must exclude the
+data dir entirely and never `--delete` on it. a dec 4, 2026
+deploy mirrored an empty library onto the box and deleted a
+live entry — that is why storage moved to sqlite + blobs
+outside the tree.
+
+## deploy
+
+live on ec2: instance `i-01f8f6bff968aad46`, t3.micro, ubuntu
+24.04, us-east-1c, `54.204.96.124`. the api runs from
+`/home/ubuntu/gigglebitch-api/`, the api unit is
+`systemd/gigglebitch-api.service` (user `ubuntu`,
+`WorkingDirectory=/home/ubuntu/gigglebitch-api`,
+`PYTHONHASHSEED=0`, `PYTHONPATH=/home/ubuntu/gigglebitch-api`,
+`GIGGLE_API_HOST=127.0.0.1`, `GIGGLE_API_PORT=8000`,
+`EnvironmentFile=-/home/ubuntu/gigglebitch-api/.env`,
+`ExecStart=/home/ubuntu/gigglebitch-api/.venv/bin/uvicorn
+server:app --host 127.0.0.1 --port 8000`, `Restart=always`,
+`RestartSec=5`). the api binds `127.0.0.1:8000` only — it is not
+public; caddy terminates tls at `https://api.casuconsulto.click`
+and proxies to it.
+
+deploy is: pull the repo on the box, install the requirements,
+copy the unit to `/etc/systemd/system/`, `systemctl daemon-reload`,
+`systemctl restart gigglebitch-api`. **the data dir
+(`/home/ubuntu/gigglebitch-data`) is never touched by a deploy
+— no `--delete`, no copy, no migration by hand.** the discord
+bot's unit lives in gigglebitch-bot, not here — this repo's
+`systemd/` holds only the api unit.
+
+the harness tunnel (`harness-tunnel.service`) runs on the same
+box: an ssh tunnel from the ec2 box to cloudzy, so the builder
+reaches the harness at `http://127.0.0.1:18085`. the harness
+itself lives on cloudzy, localhost-only there, no auth token
+set yet.
+
+## who calls this api
+
+- **the discord bot** — [gigglebitch-bot](https://github.com/ozmos343/gigglebitch-bot):
+  `/glitch`, `/library`, `/preset`, `/dsl`, `/palette`,
+  `/preset build`. the bot talks to this api over http; the
+  bot's own readme is the reference for the commands. the
+  discord systemd unit lives there, not here. the bot is
+  connected to the gateway since dec 4, 2026
+- **the web frontend** — [gigglebitch-web](https://github.com/ozmos343/gigglebitch-web),
+  live at `glitch.casuconsulto.click`. drives this api directly
+  from the browser: renders post to `/render` with multipart
+  image + dsl + seed and no token, preset lists come from
+  `GET /presets`, the ide's effects/blends/palettes from
+  `GET /builder/primitives`. the render panel uses
+  `POST /preview/stream` for per-layer previews with a
+  plain buffered png fallback when the sidecar is down.
+  `?api=<url>` overrides which api it talks to. the browser
+  holds no token, so saving a preset from the web is a
+  `.glitch` file download, not an api save
+- **the cli** — `python cli.py run` in this repo (see above)
+- **the 343-harness** — [343-harness](https://github.com/ozmos343/343-harness):
+  the inference gateway the builder calls for model
+  negotiation and chat. the builder calls the harness, which
+  is why the harness accounting design doc lives in `specs/`
+  here
+
+the engine itself lives in
+[gigglebitch-core](https://github.com/ozmos343/gigglebitch-core) —
+effects, blends, palettes, the dsl parser, the shipped presets,
+the rust core and sidecar, and the engine specs
+(`specs/rust-engine-core-design.md`,
+`specs/param-range-audit.md`, and the rest). the engine is the
+source of truth for effects/blends/palettes/dsl parsing; this
+repo's cheat sheet is generated from its registry.
+
+## tests
+
+all tests run against a running server (or an isolated data
+dir) — none of them run the api in-process. start the server
+first (`./run_api.sh`), then run the test you want. they were
+not run as part of writing this readme; the commands below are
+the ones the test files themselves document.
 
 ```bash
-DISCORD_TOKEN=... GIGGLE_API_URL=http://127.0.0.1:8000 ./run_bot.sh
-# or: put both in .env and run ./run_bot.sh
+.venv/bin/python test_api.py [base_url] [demo_image]
+# defaults 127.0.0.1:8000, assets/demo-tower.webp — /health ok,
+# 77 presets (69 file + 8 builtin), 29 effects, renders,
+# byte-identical repeats, percentages, all 77 shipped presets
+# parse, bad dsl -> 400, unknown preset -> 404, preset
+# save/list/render/remove
+PYTHONHASHSEED=0 .venv/bin/python test_api_dsl_v2.py [base_url]
+# /dsl/validate checks, skipped when no server answers
+PYTHONHASHSEED=0 .venv/bin/python test_api_blocks.py [base_url]
+# registry + builder prompt checks, /dsl/validate block checks
+.venv/bin/python test_api_sidecar.py
+# needs GIGGLE_SIDECAR_BIN or gigglebitch-core checked out next
+# to this repo
+.venv/bin/python test_frontend_api.py [base_url] [demo_image]
+# needs GIGGLE_FRONTEND_PATH or gigglebitch-web next to this
+# repo; asserts the frontend's api calls match the contract
+# (renders post to /render with no token; /presets returns 77;
+# /builder/primitives returns 29 effects, 20 blends, 16 palettes;
+# no local js engine in the render path)
 ```
 
-slash commands, in any server the bot is invited to:
+also present: `test_library.py`, `test_builder.py`,
+`test_storage.py`, `test_palettes.py`, `test_cli.py`,
+`test_api_effects.py`, `test_api_blends.py`,
+`test_api_ascii_features.py`.
 
-```
-/glitch image:<attachment> | image_id:<autocomplete> preset:<autocomplete> dsl:<text> seed:<int> id:<text> slug:<text> save:<bool>
-/library add <image> [id] | list | show <id> | delete <id> | share <id> | unshare <id>
-/preset save <name> <dsl> | list | delete <name> | share <name>
-/dsl [query]
-```
+## determinism
 
-`/dsl` is the cheat sheet: with no query it sends `DSL-CHEAT-SHEET.md`
-as a file attachment (read live from disk at command time, not a
-hardcoded copy). with a query it answers from the live registry
-(`GET /builder/primitives`, cached 60s) — one effect, blend, palette,
-detector or keyword in full detail, e.g. `/dsl query:scanline`,
-`/dsl query:overlay`, `/dsl query:wet_socks`, `/dsl query:layer`,
-`/dsl query:blend`, `/dsl query:fade`, `/dsl query:mode`. `query:blend` / `query:fade` lists the
-20 blends: the blends ARE the fade types — the blend name is the fade
-type, the opacity after it is the fade amount, default `normal 1.0`.
-`blend` is the preferred word, `fade` means the same thing.
-`query:syntax` gives the dsl syntax; `query:blends` / `palettes` /
-`detectors` list that category. a palette answer shows that palette's
-exact characters, darkest to brightest, parsed out of the engine
-(`gigglebitch/filters/ascii.py` `PALETTES`) — the same source the cheat
-sheet's palette table comes from. an unknown name gets a short reply
-with the closest names. in a `/preset build` thread, `help <name>`
-does the same thing without spending a turn (`help` alone says how
-to ask); the controls `save` / `show dsl` / `reset` / `done` still
-take precedence. if the api is unreachable the bot says so — it
-never answers from a stale invented copy.
+the engine derives each step's rng from
+`hash((seed, step, effect_name))` — python randomises string
+hashing per process unless `PYTHONHASHSEED=0` is set. `run_api.sh`
+and the systemd unit both set it. repeats inside one running
+server are always byte-identical for the same preset + seed;
+without the var, restarts can differ. do not drop that env var.
 
-exactly one of `preset` / `dsl`, exactly one of `image` /
-`image_id`. preset autocompletes from `GET /presets` with the
-caller's user/server ids, showing the winning layer per name;
-`image_id` autocompletes from the caller's library plus the
-server's. the bot downloads the attachment (or resolves the
-library id), posts it to the api, and replies with the png plus
-preset name, seed, layer count — and whether it was stored
-(`saved as tower/vhs_ghost — reglitch it with /glitch
-image_id:tower/vhs_ghost preset:…`) or ephemeral (`not saved to
-your library — add id:, slug:, or save:true to keep it`).
-`/glitch` stores nothing by default; `/library add` is the direct
-way to put an image in your library without rendering it.
-api errors come back as a plain follow-up message, not a crash.
+## sharp edges
 
-config is env-only: `DISCORD_TOKEN`, `GIGGLE_API_URL`
-(default `http://127.0.0.1:8000`), optional `DISCORD_GUILD_ID`
-(sync commands to one guild instantly while testing — global sync
-can take up to an hour), optional `GIGGLE_API_TOKEN`. the token is
-never logged, never printed, never written to a file by the bot.
-with no token set the bot exits 2 with a clean error.
-
-the bot was verified to compile and to refuse to start without a
-token. it was **not** verified live against discord — that needs a
-real token and an invited bot, which are still missing (see below).
-
-note: `cli.py`, `bot.py` (gigglebitch-bot repo) and `test_api.py` all use `httpx(..., trust_env=False)`.
-localhost api calls must not go via any http proxy from the
-environment — in this vm httpx chokes parsing the sandbox proxy
-vars, and on any box a proxy would send local traffic out anyway.
-
-## deploy notes — ec2, ubuntu 24.04 (draft, not deployed)
-
-do not deploy from here. the box still needs to be launched, and
-the discord token is still with oz (see "still missing").
-
-1. launch ubuntu 24.04, t3.micro or better. the api + bot are light
-   (a 1920x1280 render takes ~5s, mostly numpy); a 1gb box is fine,
-   the same size as the cloudzy box already running bouncer +
-   harness + tcpbot.
-2. open inbound: 22 (ssh, your key only). the api binds
-   `127.0.0.1:8000` only — it is **not** public. the discord bot
-   talks to it over localhost. if the web frontend is to call it
-   from browsers, put it behind a reverse proxy (caddy/nginx) with
-   tls at e.g. `https://glitch.casuconsulto.click/api` and set
-   `GIGGLE_API_TOKEN` so posts are not open to the internet.
-3. on the box, as user `oz`:
-   ```bash
-   sudo apt-get update && sudo apt-get install -y python3-venv git
-   git clone <repo> /home/oz/gigglebitch-api   # or scp/rsync this folder
-   cd /home/oz/gigglebitch-api
-   python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-   cp .env.example .env && chmod 600 .env
-   # edit .env: DISCORD_TOKEN=..., GIGGLE_API_TOKEN=<random long string>
-   ```
-4. install the units:
-   ```bash
-   sudo cp systemd/gigglebitch-api.service systemd/gigglebitch-discord.service /etc/systemd/system/
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now gigglebitch-api gigglebitch-discord
-   sudo systemctl status gigglebitch-api gigglebitch-discord
-   curl http://127.0.0.1:8000/health
-   ```
-5. the discord bot needs the app invited to a server first
-   (developer portal → oauth2 → url generator → scopes `bot` +
-   `applications.commands`, permissions send messages / attach files
-   / embed links / read message history / use slash commands).
-   set `DISCORD_GUILD_ID` in `.env` for instant command sync while
-   testing, remove it later for global sync.
-
-## preset builder — multi-turn, in a private discord thread (live 2026-12-05)
-
-`/preset build [image | image_id]` opens a private thread and builds a preset
-with you, turn by turn. every message in the thread is a turn: the
-api calls the 343-harness (openai-compatible, via the ssh tunnel
-`harness-tunnel.service` on the ec2 box — harness at
-`http://127.0.0.1:18085`, localhost-only on cloudzy, never exposed),
-validates the returned dsl against the real engine, and replies
-with the updated dsl + a 1200px preview render. it edits the last
-dsl instead of starting over. in-thread controls: `save <name>`
-(saves the current dsl as one of your presets), `show dsl`,
-`reset`, `done` (closes the session and archives the thread).
-max 20 turns, sessions expire after 24h. previews are ephemeral
-— nothing is stored unless you `save` it.
-
-the preview source is an attached image, a library entry
-(`image_id:`, your library first, then the server library —
-iterations work as sources too, e.g. `tower/vhs_ghost`), or the
-demo tower if neither is given. the session remembers the preview
-source as an image_id, not a copied file, so turns keep rendering
-that entry; if the entry is deleted mid-session, the next turn
-fails cleanly naming the entry, with the previous dsl and turn count
-kept — it never silently falls back to the demo tower.
-
-inference: no model name is hardcoded. the api negotiates
-`GET /v1/models` on every turn (cached 10 min) and takes the
-cheapest available: $0 in + $0 out models first, in harness order
-(max 3 attempts), then the cheapest paid models by input+output
-cost (max 2 attempts, ~$0.00006 a turn at ~1000 tokens — a
-fraction of a cent). the paid fallback exists because every $0
-model is an openrouter model, and when openrouter goes into
-cooldown the whole $0 tier 502s at once (seen live 2026-12-05:
-all providers reporting exhausted / in cooldown, direct
-completions failing for flint, gemini and llama alike, then
-recovering later). a turn that returns invalid dsl gets one
-repair attempt with the same model, then falls through to the
-next candidate. if no candidate works, the turn fails with the
-last error and the previous dsl is kept — the builder never renders
-an invalid dsl. verified 2026-12-05:
-`recursive/flint-latest:free` and `baidu/ernie-5.5-flash-preview:free`
-both return valid dsl; `liquid/lfm-3-1.7b:free` returns invented
-syntax and is unusable, which is why the fallback order matters.
-validation is compile + a 128px dry-run render, because a dsl that
-parses can still fail at render time (a jpeg byte offset that does
-not exist at this size, a palette mode the engine rejects).
-
-the model's knowledge is `primitives.json` — what each of the 21
-effects is, what it does, and the options you can pass it, plus the
-20 blends and the dsl syntax — generated from the engine and
-cross-checked against the engine signatures by `test_builder.py`.
-no training, no fine-tuning.
-
-api: `GET /builder/primitives`, `GET /builder/models`,
-`POST /builder/sessions` (multipart: user_id, guild_id?, thread_id?,
-image_id? | image), `GET /builder/sessions/{id}`,
-`GET /builder/sessions/by-thread/{thread_id}`,
-`POST /builder/sessions/{id}/turn` (json: user_id, message),
-`GET /builder/sessions/{id}/preview`,
-`POST /builder/sessions/{id}/save|reset|close`.
-sessions persist in `data/builder/sessions.json`; preview images
-in `data/builder/images/` and `data/builder/previews/`. the backend
-is shared and web-reusable — the web chat panel is the next
-frontend on the same session api, not built yet.
-
-config: `HARNESS_URL` (default `http://127.0.0.1:18085`, set in the
-box `.env`). the harness has no auth token set; it is reachable
-only via the tunnel, and the builder is the only caller.
-
-## live status (2026-12-05)
-
-api + bot are deployed on the ec2 box (54.204.96.124, ubuntu 24.04,
-t3.micro, `gigglebitch-api` + `gigglebitch-discord` systemd units,
-`/home/ubuntu/gigglebitch-api/`). the old "not deployed" notes above
-are stale. the tunnel `harness-tunnel.service` runs on the same box.
-`/health` answers ok, 77 presets, 29 effects.
-
-## web frontend switch (done 2026-12-05)
-
-gigglebitch at `~/workspace/vercel-apps/gigglebitch/index.html`
-(live at glitch.casuconsulto.click) drives this api: preview/export
-are `POST /render` calls, `GET /presets` / `GET /builder/primitives`
-replace the embedded tables (the bundled presets stay as the
-offline fallback), and the preset panel's text box is a DSL studio —
-highlighting, registry-fed slot-aware autocomplete, arrow-key / `+` /
-`-` nudging, live validation via `POST /dsl/validate`, docs for the
-token under the caret, dirty badge. preset saving is still a
-`.glitch` file download (the browser holds no api token); the
-download stays as the permanent copy. the embed page at
-`daily.casuconsulto.click/toys/gigglebitch-embed/` has NOT switched
-yet — it still renders with the old js engine, and should switch
-the same way. frontend tests: `node test-frontend-dsl.mjs` in the
-frontend dir (parser round-trip, classifier, nudging, no DOM).
+- **the cli's default seed is 0, the api's is 343.** pass `-s`
+  explicitly when you mean 343
+- **renders are public by design.** no token is needed for an
+  ephemeral render, and no rate limiting is built in — anyone
+  can burn render time
+- **a token in a query string can land in access logs.** use
+  the `Authorization: Bearer` header
+- **`GIGGLE_OWNERS` is the only gate on the global library.**
+  empty means nobody can add globally; oz's discord user id
+  must be set there on the box — it is not hardcoded anywhere
+- **`data/` in the repo is not the data dir.** live data lives
+  under `$GIGGLE_DATA_DIR`; the code tree's `data/` is the
+  deploy tree, and a deploy that `--delete`s it would wipe live
+  data. the dec 4, 2026 incident is why storage moved to
+  sqlite + blobs outside the tree
+- **the api's `GET /` list does not include
+  `POST /preview/stream`.** the endpoint exists and the web ide
+  uses it; the root list is just stale on that one point
+- **saving a palette with a shipped name is a 409; deleting a
+  shipped palette is a 400.** system palettes can never be
+  overwritten or deleted
+- **scoped presets may shadow a global name; unscoped saves
+  409 on shipped names.** know which layer you are saving to
+- **a `dsl_file` must be valid utf-8 and under 64kb.** a
+  non-utf-8 file is a 400
+- **a locally-started cli instance has its own data.** fresh
+  seeds, its own sqlite — not the main instance's
+  library/presets/palettes
+- **the builder's preview source never silently falls back.**
+  if the library entry a session remembers is deleted
+  mid-session, the next turn fails cleanly naming the entry —
+  it does not quietly render the demo tower instead
+- **`POST /dsl/validate` always returns 200.** check `valid`,
+  don't check the status code
+- **`requirements.txt` pins `discord.py` even though the bot
+  is a separate repo now** — the pin is stale and should go
+  away in a later pass (see "still missing")
+- **the 21 total in the dec 5 changelog was the pre-rust
+  count.** 29 is the current effect count (21 python + 8 rust-only)
 
 ## still missing
 
-- **ec2 box** — live since 2026-12-04 (54.204.96.124, see "live
-  status" above). the launch notes above are stale.
-- **discord token** — on the box's `.env` since 2026-12-04; the bot
-  is logged in and connected to the gateway.
-- **live discord test** — `/glitch` in a real server, end to end,
-  and now `/preset build` in a real server too.
-- **embed page switch** — `daily.casuconsulto.click/toys/gigglebitch-embed/`
-  still runs the old js engine; switch it to the api like the main
-  frontend.
-- **all-the-things bot** — oz said 2026-12-04 he eventually wants
-  the bot to do all the things. this build is deliberately just the
-  gigglebitch slice: one api, one slash command, thin client.
-  kinesys and the other site tools are separate api jobs on the
-  same pattern, not folded in here.
+- a live in-discord `/preset build` thread test by oz (needs
+  the harness up + up to ~1h slash sync)
+- the embed page at `daily.casuconsulto.click/toys/gigglebitch-embed/`
+  still runs the old js engine in-browser — switching it to the
+  api is outstanding
+- `requirements.txt` still pins `discord.py==2.5.2` although the
+  bot is a separate repo; the pin and its stale header comment
+  (about tagging gigglebitch-core v0.1.0 — the core repo has no
+  tags, and the engine pin is `@main`) should go away
+- the harness accounting design in `specs/` is design only —
+  no code in this repo implements it
+
+## license
+
+WTFPL v2. see `LICENSE`.

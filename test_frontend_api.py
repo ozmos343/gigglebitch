@@ -18,7 +18,7 @@ checks:
   live (against base_url, no token — renders are public by design):
   - GET /presets returns 77, exactly the names in the frontend's
     bundled BUILTIN_PRESETS, with identical dsl text
-  - GET /builder/primitives returns 21 effects, 20 blends, 16 palettes
+  - GET /builder/primitives returns 29 effects, 20 blends, 16 palettes
   - a render shaped exactly like the frontend sends it (jpeg image
     + dsl + seed, no token) returns 200 + a valid png
   - every shipped preset renders 200 through POST /render with the

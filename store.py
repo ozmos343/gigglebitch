@@ -37,9 +37,11 @@ library that lived inside the deploy tree):
      library/server/<guild_id>/, never creates a personal entry.
      only the uploader can delete/unshare it.
 
-there is no global/system library layer — library is user + server
-only. scope first, then owner, then id segments, so a user id can
-never collide with a guild id.
+there are three library scopes — user, server, and global. the
+global library is seeded with the demo tower on first start (see
+seed_global_library) and otherwise starts empty; resolution for
+an id is user > server > global. scope first, then owner, then
+id segments, so a user id can never collide with a guild id.
 
 migration: on startup, legacy files are imported if found, in
   $GIGGLE_DATA_DIR/legacy/  (the box's old data/ moved there before
