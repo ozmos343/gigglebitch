@@ -126,12 +126,16 @@ decisions, with dates:
   they stay valid and render identically — this change adds
   syntax, it does not change any existing line's meaning.
 - **single-param bare values** (IDE feedback batch item 4) are a
-  separate, still-undecided DSL change: `layer pixelate 12`
-  instead of `layer pixelate size 12`. its interaction with
-  parens (`pixelate(12)`) is decided in §6, question 4 — no,
-  parens are for key-value pairing — while the flat bare form
-  itself is still undecided, including whether it applies when
-  the single param is an enum (`mirror vertical`).
+  separate DSL change: `layer pixelate 12` instead of `layer
+  pixelate size 12`. its interaction with parens (`pixelate(12)`)
+  is decided in §6, question 4 — no, parens are for key-value
+  pairing. the flat bare form itself is decided too (oz, Dec 5,
+  2026 20:31 CST): a bare value is allowed when the effect has
+  only one parameter — numbers and enums alike, so `mirror
+  vertical` and `hist_kidnap flat` are valid, and `blur 8` is not
+  (blur has three params). 11 of the 29 effects have exactly one
+  param; the registry check is in the Dec 5 discussion, not
+  re-derived here.
 
 ## 1. the `layer` keyword becomes optional
 
@@ -480,9 +484,11 @@ the mirror becomes span-based for paren layers:
    someone trying to understand a preset. a bare value inside
    parens defeats that purpose, so every value inside parens
    must have its key. the flat bare form (`pixelate 12`) is a
-   separate question for item 4 and is unaffected by this —
-   including whether it applies when the single param is an
-   enum, which is still open.
+   separate question for item 4 and is unaffected by this — and
+   it is decided (oz, Dec 5, 2026 20:31 CST): a bare value is
+   allowed when the effect has only one parameter, numbers and
+   enums alike, so `mirror vertical` and `hist_kidnap flat` are
+   valid.
 5. **should the serialiser ever normalise?** decided: probably
    not — §3 is the rule, the written form is preserved exactly.
 
