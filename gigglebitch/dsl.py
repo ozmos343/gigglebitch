@@ -1170,6 +1170,7 @@ class _Parser:
         self._defining_stack = self._defining_stack + [name]
         self._cap_suspended = True
         template = self._body["template"]
+        def_spans = []
         k = 0
         while k < len(body):
             blineno, bgroup = body[k]
@@ -1180,11 +1181,20 @@ class _Parser:
             if btokens[0][0] == "sub":
                 # a nested definition — its own body, its own
                 # parse, registered globally at its file position.
+                # it is NOT part of this sub's stored text: the
+                # definition list already carries it verbatim, and
+                # emitting it here too would make the serialised
+                # document define it twice (and fail to re-parse).
+                start = k - 1
                 nested, nclosed, k = self._collect_body(body, k)
                 self._parse_sub(btokens, blineno, bgroup[0][1],
                                 nested, nclosed, stack)
+                def_spans.append((start, k))
                 continue
             if btokens[0][0] == "alias":
+                # same: a nested alias registers globally, so its
+                # line stays out of this sub's stored text.
+                def_spans.append((k - 1, k))
                 self._parse_alias(btokens, blineno,
                                   "\n".join(raw for _n, raw in bgroup),
                                   lines=dict(bgroup))
@@ -1232,8 +1242,12 @@ class _Parser:
             # not registered, so nothing can reference it.
             return
         header = raw_header.rstrip()
+        skip = set()
+        for _a, _b in def_spans:
+            skip.update(range(_a, _b))
         text = "\n".join([header]
-                         + [raw for _n, grp in body
+                         + [raw for _idx, (_n, grp) in enumerate(body)
+                            if _idx not in skip
                             for _ln, raw in grp] + ["}"])
         self.subs[name] = SubDef(name, args, template, slots,
                                  lineno, text)
@@ -2871,17 +2885,22 @@ def count_layers(text):
     alias definitions count 0 — the header, the body lines, the
     closing brace and alias definition lines are not layers."""
     n = 0
-    in_sub = False
+    depth = 0
     for _start, group in _logical_lines((text or "").splitlines()):
         # the logical line's first physical line decides: a
         # multi-line parenthesised layer counts once.
         s = group[0][1].strip()
-        if in_sub:
+        if depth > 0:
+            # inside a sub body: a nested `sub ... {` deepens the
+            # count, so its `}` does not close the outer one — the
+            # lines after it are still definition lines, not layers.
             if s == "}":
-                in_sub = False
+                depth -= 1
+            elif s.startswith("sub ") and s.endswith("{"):
+                depth += 1
             continue
         if s.startswith("sub ") and s.endswith("{"):
-            in_sub = True
+            depth = 1
             continue
         if s.startswith("alias "):
             continue

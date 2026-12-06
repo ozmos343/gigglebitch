@@ -206,6 +206,38 @@ def main():
     )
     check("sub: a nested definition is usable after the outer one", not errors and len(layers) == 1, str(errors))
 
+    # ---- nested definitions + serialisation (regression: the
+    # serialiser used to emit a nested definition twice — once
+    # hoisted into the definitions list, once inside the parent
+    # sub's stored text — so the round-tripped document failed to
+    # re-parse with "already defined", and the ide render of it
+    # failed the same way) ----
+    nested_doc = (
+        "sub outer {\n"
+        "  sub inner {\n"
+        "    layer invert\n"
+        "  }\n"
+        "  inner\n"
+        "}\n"
+        "outer\n"
+    )
+    layers, defs, errors = parse_ok(nested_doc)
+    back = serialize_document(layers, defs)
+    check("sub: nested definition serialises once", back.count("sub inner {") == 1, back)
+    check("sub: nested definition round-trips through serialise + reparse", not parse_err(back), str(parse_err(back)))
+    check("sub: count_layers skips a nested definition's lines", count_layers(nested_doc) == 1, str(count_layers(nested_doc)))
+    nested_alias_doc = (
+        "sub outer {\n"
+        "  alias soft blur radius 8\n"
+        "  soft\n"
+        "}\n"
+        "outer\n"
+    )
+    layers, defs, errors = parse_ok(nested_alias_doc)
+    back = serialize_document(layers, defs)
+    check("sub: nested alias serialises once", back.count("alias soft ") == 1, back)
+    check("sub: nested alias round-trips through serialise + reparse", not parse_err(back), str(parse_err(back)))
+
     # ---- definition errors ----
     check("sub: unclosed sub", any("missing its closing" in e for e in parse_err("sub a {\n  layer invert\n")), str(parse_err("sub a {\n  layer invert\n")))
     check("sub: empty sub", any("has no layers" in e for e in parse_err("sub a {\n}\na\n")), str(parse_err("sub a {\n}\na\n")))
