@@ -78,7 +78,7 @@ from gigglebitch._rust import (
     run_pipeline,
     rust_core_available,
     rust_core_enabled,
-    sidecar_available,
+    sidecar_health,
     sidecar_url,
 )
 from gigglebitch.blend import BLENDS as _BLENDS
@@ -580,6 +580,14 @@ def health():
     presets = all_presets()
     rust_on = rust_core_enabled()
     mode = renderer_mode()
+    # one sidecar probe for the whole renderer block: availability
+    # and the cancellation counters come from the same answer.
+    # the counters are the sidecar's own (spec: render-session-
+    # token §2) — merged here so the behaviour is observable from
+    # outside the box. null when the sidecar is down, or an older
+    # build without the counters: the health check itself never
+    # fails on this, it just reports what it could learn.
+    sidecar_h = sidecar_health() if sidecar_url() else None
     return {
         "status": "ok",
         "engine": "gigglebitch (rust)" if mode != "python" else "gigglebitch (python)",
@@ -601,7 +609,9 @@ def health():
             "sidecar": {
                 "configured": bool(sidecar_url()),
                 "url": sidecar_url(),
-                "available": sidecar_available() if sidecar_url() else False,
+                "available": sidecar_h is not None,
+                "renders_cancelled": sidecar_h.get("renders_cancelled") if sidecar_h else None,
+                "previews_cancelled": sidecar_h.get("previews_cancelled") if sidecar_h else None,
             },
         },
         "presets": len(presets),
