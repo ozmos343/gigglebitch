@@ -63,6 +63,15 @@ class SidecarUnavailable(RuntimeError):
     ValueError instead: the API's 60s clock is already spent."""
 
 
+class SidecarCancelled(RuntimeError):
+    """the sidecar abandoned this render: a newer render from the
+    same session token superseded it (spec: render-session-token
+    §2, HTTP 499 from the sidecar). deliberately NOT a
+    SidecarUnavailable — the caller must NOT fall back to the
+    next engine, which would render stale work to completion.
+    the API answers 499 to the (already gone) client instead."""
+
+
 def sidecar_url() -> str | None:
     """the configured sidecar URL, or None (sidecar off)."""
     url = os.environ.get("GIGGLE_RENDERER_URL", "").strip()
@@ -252,12 +261,18 @@ def _sidecar_files(pipeline, img):
     return files, w, h
 
 
-def render_sidecar(pipeline, img):
+def render_sidecar(pipeline, img, session=None):
     """one render through the standalone sidecar. returns a Pillow
     RGB image, like render_pipeline. raises SidecarUnavailable
     for fast failures (the caller falls back) and ValueError on a
     timeout (the caller does not fall back — see the module
-    docstring). the request is multipart: the raw RGB bytes as the
+    docstring). raises SidecarCancelled when the sidecar answers
+    499: a newer render from the same session superseded this one
+    — the caller must not fall back, the work is stale. `session`
+    is the web IDE's per-tab render session token, sent as the
+    X-Giggle-Session header (spec: render-session-token §1); None
+    sends no header, and the sidecar treats the job as untokened
+    (cancels nothing, cancelled by nothing). the request is multipart: the raw RGB bytes as the
     "image" part, the width/height/seed/steps as JSON in the "meta"
     part — no base64, no JSON body (the old transport added a +33%
     copy and an encode/decode round trip for nothing). the steps
@@ -275,11 +290,18 @@ def render_sidecar(pipeline, img):
 
     url = sidecar_url()
     files, w, h = _sidecar_files(pipeline, img)
+    headers = {"X-Giggle-Session": session} if session else None
     try:
         with httpx.Client(timeout=SIDECAR_TIMEOUT_S, trust_env=False) as client:
             with client.stream(
-                "POST", url.rstrip("/") + "/render?stream=1", files=files
+                "POST", url.rstrip("/") + "/render?stream=1", files=files,
+                headers=headers,
             ) as r:
+                if r.status_code == 499:
+                    raise SidecarCancelled(
+                        "sidecar render superseded by a newer render "
+                        "from the same session"
+                    )
                 if r.status_code == 504:
                     raise ValueError("sidecar render timed out (over 60s)")
                 if r.status_code != 200:
@@ -408,7 +430,7 @@ def _iter_multipart_parts(response, boundary: bytes):
         yield ctype, body
 
 
-def render_sidecar_preview(pipeline, img):
+def render_sidecar_preview(pipeline, img, session=None):
     """stream per-layer preview frames from the sidecar's /preview
     endpoint. a generator yielding (content_type, body) parts in
     order: one image/jpeg per layer (~400px wide, downscaled and
@@ -421,7 +443,13 @@ def render_sidecar_preview(pipeline, img):
     unexpected part type) so the caller can fall back to a
     buffered PNG; a failure mid-stream (a truncated stream, a
     render that died after some layers) raises ValueError and the
-    stream ends without a final part. the generator holds the
+    stream ends without a final part. a render superseded
+    mid-stream ends the same way — ValueError, no final part —
+    and the caller (server.py) must check whether the request is
+    still the session's latest before falling back to a buffered
+    render, or the stale fallback would cancel the live render
+    (spec §4, §6 step 3). `session` is the X-Giggle-Session
+    header, as in render_sidecar. the generator holds the
     httpx stream open across yields, so the caller must drive it
     to exhaustion or close it. warnings do not ride on this path
     (the sidecar cannot know them before the first frame goes
@@ -430,10 +458,12 @@ def render_sidecar_preview(pipeline, img):
 
     url = sidecar_url()
     files, w, h = _sidecar_files(pipeline, img)
+    headers = {"X-Giggle-Session": session} if session else None
     try:
         with httpx.Client(timeout=SIDECAR_TIMEOUT_S, trust_env=False) as client:
             with client.stream(
-                "POST", url.rstrip("/") + "/preview", files=files
+                "POST", url.rstrip("/") + "/preview", files=files,
+                headers=headers,
             ) as r:
                 if r.status_code == 504:
                     raise ValueError("sidecar preview timed out (over 60s)")
@@ -498,16 +528,20 @@ def render_sidecar_preview(pipeline, img):
         raise SidecarUnavailable(f"sidecar preview transport error: {e}") from e
 
 
-def run_pipeline(pipeline, img):
+def run_pipeline(pipeline, img, session=None):
     """the one dispatch point: sidecar when GIGGLE_RENDERER_URL
     is set (fall back on fast failures), rust when the flag is on
     and the extension is available, else the python engine.
     validate_dsl's dry run and /render both go through here, so
     the builder's dry-run and the bot's renders follow the same
-    dispatch."""
+    dispatch. `session` is the per-tab render session token,
+    passed to the sidecar only (the fallback paths never cancel:
+    spec §5). SidecarCancelled propagates — a superseded render
+    must not fall back to in-process rust, which would render
+    stale work to completion."""
     if sidecar_url():
         try:
-            return render_sidecar(pipeline, img)
+            return render_sidecar(pipeline, img, session=session)
         except SidecarUnavailable as e:
             logger.warning(
                 "sidecar %s unavailable, falling back: %s", sidecar_url(), e
