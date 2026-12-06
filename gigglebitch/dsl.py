@@ -96,6 +96,38 @@ TOKEN_RE = re.compile(r"\S+")
 FRAC_RE = re.compile(r"^(-?\d+)/(\d+)$")
 NUM_RE = re.compile(r"^-?(\d+\.?\d*|\.\d+)$")
 
+# the paren-form delimiters: ( ) , : split off wherever they
+# appear, so `blur(radius: 8)` tokenizes as blur ( radius : 8 ) —
+# a whitespace-only tokenizer would read `filter(` as one token
+# and fail. tokens are (text, line, col), 1-based, so a multi-line
+# parenthesised layer can report the token's own line.
+DELIM_RE = re.compile(r"\(|\)|,|:|[^\s(),:]+")
+
+
+def _tokenize(raw, lineno):
+    """one physical line -> [(text, line, col)]. delimiters are
+    their own tokens; everything else is a whitespace-delimited
+    run. `40%..80%` stays one token — `.` is not a delimiter."""
+    return [(m.group(0), lineno, m.start() + 1)
+            for m in DELIM_RE.finditer(raw)]
+
+
+def _slice_lines(lines, sl, sc, el, ec):
+    """raw text strictly between two positions: just after the
+    character at (sl, sc) and just before the character at (el,
+    ec). lines is a dict {lineno: raw} (or a list of (lineno,
+    raw) pairs); columns are 1-based. used for a parenthesised
+    layer's inner text, which the serialiser re-emits verbatim —
+    newlines and indentation as written."""
+    by_line = dict(lines) if not isinstance(lines, dict) else lines
+    if sl == el:
+        return by_line[sl][sc:ec - 1]
+    parts = [by_line[sl][sc:]]
+    for ln in range(sl + 1, el):
+        parts.append(by_line[ln])
+    parts.append(by_line[el][:ec - 1])
+    return "\n".join(parts)
+
 # parameters that take a px unit (lengths in pixels). a px suffix on
 # any other parameter is an error, e.g. bands 12px.
 PX_PARAMS = {"cell", "wavelength", "window", "shift", "max_gap", "radius"}
@@ -213,6 +245,23 @@ def _effect_params(effect_name):
     return specs
 
 
+def _single_param(effect_name):
+    """the effect's only parameter name when it has exactly one,
+    else None. the registry is authoritative (11 of 29 effects
+    have exactly one registry param); the engine signature is
+    the fallback when the registry does not know the effect. a
+    bare value on a flat layer line (`mirror vertical`,
+    `pixelate 12`) fills that one parameter."""
+    reg = _registry()
+    if reg:
+        for fx in reg.get("effects", []):
+            if fx["name"] == effect_name:
+                ps = fx.get("params", [])
+                return ps[0]["name"] if len(ps) == 1 else None
+    specs = _effect_params(effect_name)
+    return next(iter(specs)) if len(specs) == 1 else None
+
+
 def _suggest(word, candidates):
     """closest valid name, or None. one best match within edit
     distance — the same rule the bot's /dsl query resolution uses."""
@@ -325,13 +374,15 @@ class Layer:
     __slots__ = ("kind", "effect", "params", "name", "fade_blend",
                  "fade_opacity", "fade_word", "use_name", "preset_name",
                  "expanded", "block_name", "alias_name", "args",
-                 "form", "arg_fills", "fade_written")
+                 "form", "arg_fills", "fade_written",
+                 "layer_keyword", "paren_text", "bare_param")
 
     def __init__(self, kind="effect", effect=None, params=None, name=None,
                  fade_blend="normal", fade_opacity=None, fade_word="fade",
                  use_name=None, preset_name=None, expanded=None,
                  block_name=None, alias_name=None, args=None,
-                 form=None, arg_fills=None, fade_written=False):
+                 form=None, arg_fills=None, fade_written=False,
+                 layer_keyword=True, paren_text=None, bare_param=None):
         self.kind = kind
         self.effect = effect
         self.params = params or {}
@@ -356,6 +407,21 @@ class Layer:
         # was given (a missing fade means the referenced item's
         # own fade applies).
         self.fade_written = fade_written
+        # whether the line was written with the `layer` keyword
+        # (False for a bare `blur radius 8` line); the serialiser
+        # writes the keyword only when it was written.
+        self.layer_keyword = layer_keyword
+        # for a parenthesised effect layer: the raw text inside
+        # the parens, verbatim (newlines and indentation as
+        # written) — the serialiser re-emits it as-is, so a
+        # multi-line layout survives a round-trip. None for flat
+        # layers. `form` is "paren" for these, "flat" otherwise.
+        self.paren_text = paren_text
+        # the parameter a bare value filled (`mirror vertical`
+        # fills axis) — the serialiser writes that one bare too,
+        # so the written form round-trips. None when every param
+        # was written as a `name value` pair.
+        self.bare_param = bare_param
 
     @property
     def fade_value(self):
@@ -476,17 +542,39 @@ def _parse_value(tok, rng, fx_name, param, spec, line, col, display=None):
     return ParamValue(tok, tok)
 
 
+def _parse_fade_bare(tokens, i, lineno):
+    """tokens[i] is a blend name with no fade/blend keyword before
+    it — the keyword-less blend after a closing paren
+    (`blur(radius: 8) normal 50%`). returns (blend,
+    ParamValue|None, next_i). the opacity after the blend is
+    optional (default 1.0) and may be a percent, a fraction, or a
+    plain number."""
+    blend, _bline, bcol = tokens[i]
+    opacity = None
+    j = i + 1
+    if j < len(tokens) and tokens[j][0] not in ("as",):
+        otok, _oline, ocol = tokens[j]
+        value = _parse_number(otok, "blend opacity", lineno, ocol,
+                              BLEND_OPACITY_RANGE, allow_px=False,
+                              plain_range=BLEND_OPACITY_RANGE)
+        if isinstance(value, str):
+            raise DslError(f"invalid blend opacity: {otok!r}", lineno, ocol)
+        opacity = ParamValue(otok, value)
+        j += 1
+    return blend, opacity, j
+
+
 def _parse_fade(tokens, i, lineno):
     """tokens[i] is 'blend' or 'fade' — the two words mean exactly
     the same thing. returns (blend, ParamValue|None, next_i).
     the opacity after the blend is optional (default 1.0) and may be
     a percent, a fraction, or a plain number."""
-    word, _wcol = tokens[i]
+    word, _wline, _wcol = tokens[i]
     if i + 1 >= len(tokens):
-        tok, col = tokens[i]
+        tok, _tline, col = tokens[i]
         raise DslError(f"{word} needs a blend name after it, e.g. {word} screen 80%",
                        lineno, col)
-    blend, bcol = tokens[i + 1]
+    blend, _bline, bcol = tokens[i + 1]
     if blend not in BLENDS:
         sugg = _suggest(blend, BLENDS)
         msg = f"unknown blend {blend!r} — expected one of {', '.join(sorted(BLENDS))}"
@@ -496,7 +584,7 @@ def _parse_fade(tokens, i, lineno):
     opacity = None
     j = i + 2
     if j < len(tokens) and tokens[j][0] not in ("as",):
-        otok, ocol = tokens[j]
+        otok, _oline, ocol = tokens[j]
         value = _parse_number(otok, "blend opacity", lineno, ocol,
                               BLEND_OPACITY_RANGE, allow_px=False,
                               plain_range=BLEND_OPACITY_RANGE)
@@ -552,6 +640,130 @@ def _token_plausible_for(tok, spec):
     return True  # string parameters take any token
 
 
+# a parameter name is an identifier: letters, digits, _ and -,
+# starting with a letter or _. used by the paren scanner to tell
+# a value where a name belongs (`blur(8)`) from a real name.
+_IDENT_RE = re.compile(r"^[a-zA-Z_][a-zA-Z0-9_-]*$")
+
+
+def _scan_paren_pairs(tokens, i, effect, lines):
+    """tokens[i] is `(`. scan `name: value` pairs to the matching
+    `)`. returns (pairs, next_i, (open_line, open_col),
+    (close_line, close_col)); pairs is [(name, nline, ncol, value,
+    vline, vcol)] in order. enforces the separator rule: pairs are
+    separated by a comma, a newline, or both — never neither. a
+    single pair needs no separator; a trailing comma/newline
+    before `)` is fine. raises DslError per §2.8 (missing colon,
+    missing value, missing separator, unclosed paren). lines is
+    the {lineno: raw} map, for quoting the offending text in the
+    missing-separator error."""
+    _t, open_line, open_col = tokens[i]
+    pairs = []
+    n = len(tokens)
+    j = i + 1
+    after_sep = True  # right after '(' or ',' — a pair or ')' follows
+    last_line = open_line
+
+    def _unclosed():
+        raise DslError(f"{effect!r} is missing its closing ')'",
+                       open_line, open_col)
+
+    while True:
+        if j >= n:
+            _unclosed()
+        tok, tline, tcol = tokens[j]
+        if tok == ")":
+            return pairs, j + 1, (open_line, open_col), (tline, tcol)
+        if tok == ",":
+            if after_sep:
+                raise DslError(
+                    "unexpected ',' in a parenthesised filter",
+                    tline, tcol)
+            after_sep = True
+            last_line = tline
+            j += 1
+            continue
+        if tok in ("(", ":"):
+            raise DslError(
+                "expected a parameter name in a parenthesised "
+                f"filter, got {tok!r}", tline, tcol)
+        if not after_sep and tline == last_line:
+            # same line, no comma: the separator-less case. quote
+            # the filter as written, up to its closing paren (or
+            # the end of the line when the paren never comes).
+            raw_line = lines[tline]
+            close_idx = raw_line.find(")", tcol - 1)
+            end_col = (close_idx + 1 if close_idx != -1
+                       else len(raw_line) + 1)
+            inner = _slice_lines(lines, open_line, open_col,
+                                 tline, end_col)
+            raise DslError(
+                "pairs inside (...) need a comma or a newline "
+                f"between them — '{effect}({inner})' has neither",
+                tline, tcol)
+        if not _IDENT_RE.match(tok):
+            # a value where a name belongs (`blur(8)`) — the
+            # missing-colon error would mislead; say what was
+            # expected instead.
+            raise DslError(
+                "expected a parameter name in a parenthesised "
+                f"filter, got {tok!r}", tline, tcol)
+        # a pair: name : value
+        name, nline, ncol = tok, tline, tcol
+        if j + 1 >= n:
+            _unclosed()
+        if tokens[j + 1][0] != ":":
+            raise DslError(
+                f"{name!r} needs a ':' after it in a parenthesised "
+                f"filter, e.g. '{name}: 8'", nline, ncol)
+        if j + 2 >= n:
+            _unclosed()
+        vtok, vline, vcol = tokens[j + 2]
+        if vtok in (",", ")", ":"):
+            raise DslError(
+                f"parameter {name!r} needs a value after it",
+                nline, ncol)
+        pairs.append((name, nline, ncol, vtok, vline, vcol))
+        last_line = vline
+        after_sep = False
+        j += 3
+
+
+def _logical_lines(lines):
+    """group physical lines into logical lines: a line with an
+    unbalanced `(` joins with the following lines until the
+    parens balance (or EOF). returns [(start_lineno,
+    [(lineno, raw), ...])] for non-blank, non-comment lines.
+    blank and comment lines are skipped — they carry no
+    tokens, and a newline separator is read off token line
+    numbers, so skipping them changes nothing. a lone `}`
+    line is never joined into a paren span: it closes a block,
+    and the unclosed paren is the paren scanner's error, not
+    a swallowed brace."""
+    out = []
+    i = 0
+    while i < len(lines):
+        lineno = i + 1
+        raw = lines[i]
+        i += 1
+        if not raw.strip() or raw.strip().startswith("#"):
+            continue
+        group = [(lineno, raw)]
+        depth = raw.count("(") - raw.count(")")
+        while depth > 0 and i < len(lines):
+            if lines[i].strip() == "}":
+                break
+            lineno = i + 1
+            raw = lines[i]
+            i += 1
+            if not raw.strip() or raw.strip().startswith("#"):
+                continue
+            group.append((lineno, raw))
+            depth += raw.count("(") - raw.count(")")
+        out.append((group[0][0], group))
+    return out
+
+
 class _Parser:
     """one parse of one text. keeps the rng, the named layers, the
     preset stack (cycle guard) and the error list. also the
@@ -569,6 +781,11 @@ class _Parser:
         # definitions in definition order: {"kind", "name", "line", "text"}
         self.definitions = []
         self.errors = []
+        # validate warnings (not errors): a bare name that shadows
+        # an effect of the same name (§1.3) — the file's own
+        # definition wins, and the warning says so. surfaced by
+        # compile_dsl on the pipeline, then by POST /dsl/validate.
+        self.warnings = []
         self.layers = []
         self.expanded_count = 0
         # while a block body is being parsed: {"name", "line",
@@ -664,42 +881,50 @@ class _Parser:
             names += list(self._body["local"])
         return names
 
+    @staticmethod
+    def _tokens_of(group):
+        """[(text, line, col)] for a logical line's physical lines."""
+        tokens = []
+        for lineno, raw in group:
+            tokens.extend(_tokenize(raw, lineno))
+        return tokens
+
     def parse_text(self, text, stack=()):
-        lines = (text or "").splitlines()
+        logical = _logical_lines((text or "").splitlines())
         i = 0
-        while i < len(lines):
-            lineno = i + 1
-            raw = lines[i]
+        while i < len(logical):
+            lineno, group = logical[i]
             i += 1
-            if not raw.strip() or raw.strip().startswith("#"):
-                continue
-            tokens = [(m.group(0), m.start() + 1)
-                      for m in TOKEN_RE.finditer(raw)]
+            tokens = self._tokens_of(group)
             if not tokens:
                 continue
             if tokens[0][0] == "block" and self._body is None:
-                # a block definition: collect the body lines up to
-                # a lone `}`, then parse the whole definition.
+                # a block definition: collect the body logical
+                # lines up to a lone `}`, then parse the whole
+                # definition. a lone `}` inside a paren span is
+                # part of the span, never a close (see
+                # _logical_lines) — so a `}` line here always
+                # closes the block.
                 body = []
                 closed = False
-                while i < len(lines):
-                    blineno = i + 1
-                    braw = lines[i]
+                while i < len(logical):
+                    blineno, bgroup = logical[i]
                     i += 1
-                    bs = braw.strip()
-                    if not bs or bs.startswith("#"):
-                        continue
-                    if bs == "}":
+                    if len(bgroup) == 1 and bgroup[0][1].strip() == "}":
                         closed = True
                         break
-                    body.append((blineno, braw))
-                self._parse_block(tokens, lineno, raw, body, closed, stack)
+                    body.append((blineno, bgroup))
+                self._parse_block(tokens, lineno, group[0][1], body,
+                                  closed, stack)
                 continue
             if tokens[0][0] == "alias" and self._body is None:
-                self._parse_alias(tokens, lineno, raw.rstrip())
+                self._parse_alias(tokens, lineno,
+                                  "\n".join(raw for _n, raw in group),
+                                  lines=dict(group))
                 continue
             try:
-                layer = self._parse_line(tokens, lineno, stack)
+                layer = self._parse_line(tokens, lineno, stack,
+                                         lines=dict(group))
             except DslError as e:
                 self.errors.append(e)
                 continue
@@ -717,15 +942,15 @@ class _Parser:
 
     def _parse_block(self, tokens, lineno, raw_header, body, closed, stack):
         """tokens is the `block <name> {` header line; body is the
-        list of (lineno, raw) lines inside, closed whether a lone
-        `}` was found. registers the BlockDef, or records errors
-        and registers nothing."""
+        list of (lineno, [(lineno, raw), ...]) logical lines
+        inside, closed whether a lone `}` was found. registers
+        the BlockDef, or records errors and registers nothing."""
         if len(tokens) < 2:
             self.errors.append(DslError(
                 "block needs a name and { after it, e.g. block celshade {",
-                lineno, tokens[0][1]))
+                lineno, tokens[0][2]))
             return
-        name, ncol = tokens[1]
+        name, _nline, ncol = tokens[1]
         if not NAME_RE.match(name):
             self.errors.append(DslError(
                 f"block name {name!r} must be lowercase letters/digits/_/-, "
@@ -740,7 +965,7 @@ class _Parser:
         if len(tokens) > 3:
             self.errors.append(DslError(
                 f"unexpected text after block {name} {{: {tokens[3][0]!r}",
-                lineno, tokens[3][1]))
+                lineno, tokens[3][2]))
             return
         if (name in self.named or name in self.blocks
                 or name in self.aliases):
@@ -769,13 +994,13 @@ class _Parser:
         self._defining_kind = "block"
         self._defining = name
         self._cap_suspended = True
-        for blineno, braw in body:
-            btokens = [(m.group(0), m.start() + 1)
-                       for m in TOKEN_RE.finditer(braw)]
+        for blineno, bgroup in body:
+            btokens = self._tokens_of(bgroup)
             if not btokens:
                 continue
             try:
-                layer = self._parse_line(btokens, blineno, stack)
+                layer = self._parse_line(btokens, blineno, stack,
+                                         lines=dict(bgroup))
             except DslError as e:
                 self.errors.append(e)
                 continue
@@ -808,29 +1033,32 @@ class _Parser:
             return
         header = raw_header.rstrip()
         text = "\n".join([header]
-                         + [raw for _n, raw in body] + ["}"])
+                         + [raw for _n, grp in body
+                            for _ln, raw in grp] + ["}"])
         self.blocks[name] = BlockDef(name, template, sink, lineno, text)
         self.definitions.append({"kind": "block", "name": name,
                                  "line": lineno, "text": text})
 
-    def _parse_alias(self, tokens, lineno, raw):
+    def _parse_alias(self, tokens, lineno, raw, lines=None):
         """tokens[0] is 'alias'. `alias <name> <effect> <param>
         <value-or-?> ...` — one real effect, local to the file.
+        the params may also be written parenthesised:
+        `alias softblur blur(radius: ?, mode: gaussian)`.
         returns the AliasDef, or None (errors recorded)."""
         if len(tokens) < 3:
             self.errors.append(DslError(
                 "alias needs a name and an effect after it, "
                 "e.g. alias softblur blur mode gaussian radius ?",
-                lineno, tokens[0][1]))
+                lineno, tokens[0][2]))
             return None
-        name, ncol = tokens[1]
+        name, _nline, ncol = tokens[1]
         if not NAME_RE.match(name):
             self.errors.append(DslError(
                 f"alias name {name!r} must be lowercase letters/digits/_/-, "
                 f"start with a letter or digit, max 64 chars",
                 lineno, ncol))
             return None
-        effect, ecol = tokens[2]
+        effect, _eline, ecol = tokens[2]
         if effect not in EFFECTS:
             sugg = _suggest(effect, EFFECTS)
             msg = f"alias {name} must wrap an effect, got {effect!r}"
@@ -843,6 +1071,9 @@ class _Parser:
             self.errors.append(DslError(
                 f"name {name!r} is already defined", lineno, ncol))
             return None
+        if lines is None:
+            lines = {lineno + k: ln
+                     for k, ln in enumerate(raw.split("\n"))}
         specs = _effect_params(effect)
         params = {}
         sink = []
@@ -853,83 +1084,88 @@ class _Parser:
         before = len(self.errors)
         i = 3
         try:
-            while i < len(tokens):
-                tok, col = tokens[i]
-                if tok in ("fade", "blend", "as"):
-                    raise DslError(
-                        f"unexpected {tok!r} in an alias definition — "
-                        f"an alias is one effect with its parameters",
-                        lineno, col)
-                if tok not in specs:
-                    sugg = _suggest(tok, specs)
-                    msg = (f"unknown parameter {tok!r} on {effect} — "
-                           f"expected one of {', '.join(sorted(specs))}")
-                    if sugg:
-                        msg += f"; did you mean `{sugg}`?"
-                    raise DslError(msg, lineno, col)
-                if tok in params:
-                    raise DslError(
-                        f"parameter {tok!r} appears twice in alias {name}",
-                        lineno, col)
-                if i + 1 >= len(tokens):
-                    raise DslError(
-                        f"parameter {tok!r} needs a value after it",
-                        lineno, col)
-                vtok, vcol = tokens[i + 1]
-                if vtok == "_":
-                    raise DslError("'_' is not a placeholder — use '?'",
-                                   lineno, vcol)
-                if vtok.startswith("?"):
-                    ph = _placeholder_name(vtok)
-                    if ph is None and vtok != "?":
-                        raise DslError(
-                            f"invalid placeholder {vtok!r} — a placeholder "
-                            f"is `?` or `?name`, lowercase letters/digits/_/-",
-                            lineno, vcol)
-                    idx = self._register_placeholder(
-                        ph, effect, tok, specs[tok], lineno, vcol)
-                    params[tok] = ParamValue(vtok, Placeholder(ph, idx))
-                else:
-                    params[tok] = _parse_value(vtok, self._rng_for_values(), effect,
-                                               tok, specs[tok], lineno, vcol)
-                i += 2
-                # `palette <name> mode <mode>` — the mode word
-                # belongs to the palette just read.
-                if tok == "palette" and i < len(tokens) \
-                        and tokens[i][0] == "mode":
-                    if i + 1 >= len(tokens):
-                        raise DslError(
-                            "mode needs a palette mode after it: "
-                            "ramp, density, second or bag",
-                            lineno, tokens[i][1])
-                    mtok, mcol = tokens[i + 1]
-                    modes = ["ramp", "density", "second", "bag"]
-                    if mtok.startswith("?"):
-                        ph = _placeholder_name(mtok)
-                        if ph is None and mtok != "?":
-                            raise DslError(
-                                f"invalid placeholder {mtok!r} — a "
-                                f"placeholder is `?` or `?name`",
-                                lineno, mcol)
-                        idx = self._register_placeholder(
-                            ph, effect, "palette_mode",
-                            {"type": "enum", "values": modes}, lineno, mcol)
-                        params["palette_mode"] = ParamValue(
-                            mtok, Placeholder(ph, idx))
-                    elif mtok not in modes:
-                        sugg = _suggest(mtok, modes)
-                        msg = (f"palette mode must be one of "
-                               f"{', '.join(modes)}, got {mtok!r}")
-                        if sugg:
-                            msg += f"; did you mean `{sugg}`?"
-                        raise DslError(msg, lineno, mcol)
-                    else:
+            if i < len(tokens) and tokens[i][0] == "(":
+                # parenthesised params: `alias softblur
+                # blur(radius: ?, mode: gaussian)`
+                pairs, i, _open, _close = _scan_paren_pairs(
+                    tokens, i, effect, lines)
+                for tok, pline, pcol, vtok, vline, vcol in pairs:
+                    if tok == "mode" and "palette" in params:
+                        # `palette <name> mode <mode>` — the mode
+                        # belongs to the palette just read.
                         if "palette_mode" in params:
                             raise DslError(
                                 "palette mode given twice in alias "
-                                f"{name}", lineno, tokens[i][1])
-                        params["palette_mode"] = ParamValue(mtok, mtok)
+                                f"{name}", pline, pcol)
+                        params["palette_mode"] = \
+                            self._parse_palette_mode_value(
+                                vtok, vline, vcol, effect)
+                        continue
+                    if tok not in specs:
+                        sugg = _suggest(tok, specs)
+                        msg = (f"unknown parameter {tok!r} on {effect} "
+                               f"— expected one of "
+                               f"{', '.join(sorted(specs))}")
+                        if sugg:
+                            msg += f"; did you mean `{sugg}`?"
+                        raise DslError(msg, pline, pcol)
+                    if tok in params:
+                        raise DslError(
+                            f"parameter {tok!r} appears twice in "
+                            f"alias {name}", pline, pcol)
+                    params[tok] = self._parse_param_value(
+                        effect, tok, vtok, vline, vcol, specs[tok])
+                if i < len(tokens):
+                    tok, tline, tcol = tokens[i]
+                    raise DslError(
+                        f"unexpected {tok!r} in an alias definition — "
+                        f"an alias is one effect with its parameters",
+                        tline, tcol)
+            else:
+                while i < len(tokens):
+                    tok, _tline, col = tokens[i]
+                    if tok in ("fade", "blend", "as"):
+                        raise DslError(
+                            f"unexpected {tok!r} in an alias definition — "
+                            f"an alias is one effect with its parameters",
+                            lineno, col)
+                    if tok not in specs:
+                        sugg = _suggest(tok, specs)
+                        msg = (f"unknown parameter {tok!r} on {effect} — "
+                               f"expected one of {', '.join(sorted(specs))}")
+                        if sugg:
+                            msg += f"; did you mean `{sugg}`?"
+                        raise DslError(msg, lineno, col)
+                    if tok in params:
+                        raise DslError(
+                            f"parameter {tok!r} appears twice in alias {name}",
+                            lineno, col)
+                    if i + 1 >= len(tokens):
+                        raise DslError(
+                            f"parameter {tok!r} needs a value after it",
+                            lineno, col)
+                    vtok, _vline, vcol = tokens[i + 1]
+                    params[tok] = self._parse_param_value(
+                        effect, tok, vtok, lineno, vcol, specs[tok])
                     i += 2
+                    # `palette <name> mode <mode>` — the mode word
+                    # belongs to the palette just read.
+                    if tok == "palette" and i < len(tokens) \
+                            and tokens[i][0] == "mode":
+                        if i + 1 >= len(tokens):
+                            raise DslError(
+                                "mode needs a palette mode after it: "
+                                "ramp, density, second or bag",
+                                lineno, tokens[i][2])
+                        mtok, _mline, mcol = tokens[i + 1]
+                        if "palette_mode" in params:
+                            raise DslError(
+                                "palette mode given twice in alias "
+                                f"{name}", lineno, tokens[i][2])
+                        params["palette_mode"] = \
+                            self._parse_palette_mode_value(
+                                mtok, lineno, mcol, effect)
+                        i += 2
         except DslError as e:
             self.errors.append(e)
         self._placeholder_sink = None
@@ -952,25 +1188,57 @@ class _Parser:
         the placeholder's descriptor names the parameter
         "blend opacity" so a filled value is range-checked 0–1."""
         if i + 2 < len(tokens) and tokens[i + 2][0] not in ("as",):
-            otok, ocol = tokens[i + 2]
+            otok, oline, ocol = tokens[i + 2]
             if otok.startswith("?"):
                 if self._placeholder_sink is None:
                     raise DslError(
                         f"{otok!r} is a placeholder — it can only appear "
                         f"inside a block or alias definition",
-                        lineno, ocol)
+                        oline, ocol)
                 ph = _placeholder_name(otok)
                 if ph is None and otok != "?":
                     raise DslError(
                         f"invalid placeholder {otok!r} — a placeholder "
                         f"is `?` or `?name`, lowercase letters/digits/_/-",
-                        lineno, ocol)
+                        oline, ocol)
                 idx = self._register_placeholder(
                     ph, None, "blend opacity", {"type": "float"},
-                    lineno, ocol)
+                    oline, ocol)
                 # _parse_fade cannot take a `?` opacity, so parse
                 # the blend name here and return the placeholder.
-                blend, bcol = tokens[i + 1]
+                blend, bline, bcol = tokens[i + 1]
+                if blend not in BLENDS:
+                    sugg = _suggest(blend, BLENDS)
+                    msg = (f"unknown blend {blend!r} — expected one of "
+                           f"{', '.join(sorted(BLENDS))}")
+                    if sugg:
+                        msg += f"; did you mean `{sugg}`?"
+                    raise DslError(msg, bline, bcol)
+                return blend, ParamValue(otok, Placeholder(ph, idx)), i + 3
+        return _parse_fade(tokens, i, lineno)
+
+    def _parse_fade_bare_ctx(self, tokens, i, lineno):
+        """_parse_fade_bare, plus a `?` opacity inside a definition —
+        a placeholder of the enclosing block, for the blend opacity
+        on a keyword-less blend after a closing paren."""
+        if i + 1 < len(tokens) and tokens[i + 1][0] not in ("as",):
+            otok, oline, ocol = tokens[i + 1]
+            if otok.startswith("?"):
+                if self._placeholder_sink is None:
+                    raise DslError(
+                        f"{otok!r} is a placeholder — it can only appear "
+                        f"inside a block or alias definition",
+                        oline, ocol)
+                ph = _placeholder_name(otok)
+                if ph is None and otok != "?":
+                    raise DslError(
+                        f"invalid placeholder {otok!r} — a placeholder "
+                        f"is `?` or `?name`, lowercase letters/digits/_/-",
+                        oline, ocol)
+                idx = self._register_placeholder(
+                    ph, None, "blend opacity", {"type": "float"},
+                    oline, ocol)
+                blend, _bline, bcol = tokens[i]
                 if blend not in BLENDS:
                     sugg = _suggest(blend, BLENDS)
                     msg = (f"unknown blend {blend!r} — expected one of "
@@ -978,8 +1246,79 @@ class _Parser:
                     if sugg:
                         msg += f"; did you mean `{sugg}`?"
                     raise DslError(msg, lineno, bcol)
-                return blend, ParamValue(otok, Placeholder(ph, idx)), i + 3
-        return _parse_fade(tokens, i, lineno)
+                return blend, ParamValue(otok, Placeholder(ph, idx)), i + 2
+        return _parse_fade_bare(tokens, i, lineno)
+
+    def _parse_param_value(self, effect, param, vtok, vline, vcol, spec):
+        """validate one parameter value token -> ParamValue.
+        handles `_` (error), `?` placeholders (definition only
+        — registers in the enclosing definition's sink), enum
+        values, and numeric values via _parse_value. raises
+        DslError."""
+        if vtok in (",", ":"):
+            raise DslError(
+                f"{vtok!r} has no meaning outside a parenthesised "
+                f"filter", vline, vcol)
+        if vtok == "_":
+            raise DslError("'_' is not a placeholder — use '?'",
+                           vline, vcol)
+        if vtok.startswith("?"):
+            if self._placeholder_sink is None:
+                raise DslError(
+                    f"{vtok!r} is a placeholder — it can only appear "
+                    f"inside a block or alias definition",
+                    vline, vcol)
+            ph = _placeholder_name(vtok)
+            if ph is None and vtok != "?":
+                raise DslError(
+                    f"invalid placeholder {vtok!r} — a placeholder "
+                    f"is `?` or `?name`, lowercase letters/digits/_/-",
+                    vline, vcol)
+            idx = self._register_placeholder(ph, effect, param, spec,
+                                             vline, vcol)
+            return ParamValue(vtok, Placeholder(ph, idx))
+        ptype = spec.get("type", "unknown")
+        if ptype == "enum" and param != "palette":
+            values = spec.get("values") or []
+            if values and vtok not in values:
+                sugg = _suggest(vtok, values)
+                msg = (f"{effect} {param} must be one of "
+                       f"{', '.join(values)}, got {vtok!r}")
+                if sugg:
+                    msg += f"; did you mean `{sugg}`?"
+                raise DslError(msg, vline, vcol)
+        return _parse_value(vtok, self._rng_for_values(), effect, param,
+                            spec, vline, vcol)
+
+    def _parse_palette_mode_value(self, mtok, mline, mcol, effect):
+        """a palette mode value token -> ParamValue. `?` registers
+        a placeholder of the enclosing definition; otherwise the
+        mode must be one of ramp/density/second/bag."""
+        modes = ["ramp", "density", "second", "bag"]
+        if mtok.startswith("?"):
+            if self._placeholder_sink is None:
+                raise DslError(
+                    f"{mtok!r} is a placeholder — it can only "
+                    f"appear inside a block or alias definition",
+                    mline, mcol)
+            ph = _placeholder_name(mtok)
+            if ph is None and mtok != "?":
+                raise DslError(
+                    f"invalid placeholder {mtok!r} — a placeholder "
+                    f"is `?` or `?name`, lowercase letters/digits/_/-",
+                    mline, mcol)
+            idx = self._register_placeholder(
+                ph, effect, "palette_mode",
+                {"type": "enum", "values": modes}, mline, mcol)
+            return ParamValue(mtok, Placeholder(ph, idx))
+        if mtok not in modes:
+            sugg = _suggest(mtok, modes)
+            msg = (f"palette mode must be one of {', '.join(modes)}, "
+                   f"got {mtok!r}")
+            if sugg:
+                msg += f"; did you mean `{sugg}`?"
+            raise DslError(msg, mline, mcol)
+        return ParamValue(mtok, mtok)
 
     def _resolve_fill(self, desc, tok, lineno, col, owner):
         """validate one filled value against the placeholder's
@@ -987,6 +1326,10 @@ class _Parser:
         return its ParamValue. ranges roll from the shared rng.
         owner is the block/alias name, so errors read e.g.
         `celshade threshold is 150%, outside its range 0.0 to 1.0`."""
+        if tok in (",", ":"):
+            raise DslError(
+                f"{tok!r} has no meaning outside a parenthesised "
+                f"filter", lineno, col)
         param = desc["param"]
         if param == "blend opacity":
             value = _parse_number(tok, f"{owner} blend opacity", lineno,
@@ -1279,11 +1622,11 @@ class _Parser:
         reference is validated but not expanded (the template keeps
         it, with its arg_fills); at the top level it expands now."""
         kind, target = resolved
-        name, ncol = tokens[0]
+        name, _nline, ncol = tokens[0]
         i = 1
         args = []
         while i < len(tokens):
-            tok, col = tokens[i]
+            tok, _tline, col = tokens[i]
             if tok in ("fade", "blend", "as"):
                 break
             if tok == "->":
@@ -1303,18 +1646,18 @@ class _Parser:
         if i < len(tokens) and tokens[i][0] == "as":
             if i + 1 >= len(tokens):
                 raise DslError("as needs a layer name after it, "
-                               "e.g. as grain", lineno, tokens[i][1])
+                               "e.g. as grain", lineno, tokens[i][2])
             as_name = tokens[i + 1][0]
             if not NAME_RE.match(as_name):
                 raise DslError(
                     f"layer name {as_name!r} must be lowercase "
                     f"letters/digits/_/-, start with a letter or digit, "
-                    f"max 64 chars", lineno, tokens[i + 1][1])
+                    f"max 64 chars", lineno, tokens[i + 1][2])
             i += 2
         if i < len(tokens):
             raise DslError(
                 f"unexpected text after {name!r}: {tokens[i][0]!r}",
-                lineno, tokens[i][1])
+                lineno, tokens[i][2])
         if kind == "block":
             if as_name is not None:
                 raise DslError(
@@ -1444,15 +1787,15 @@ class _Parser:
         """tokens[0] is 'use'. returns a Layer of kind use/use_preset."""
         if len(tokens) < 2:
             raise DslError("use needs a layer name after it, e.g. use grain",
-                           lineno, tokens[0][1])
+                           lineno, tokens[0][2])
         if tokens[1][0] == "preset":
             if len(tokens) < 3:
                 raise DslError("use preset needs a preset name after it, "
-                               "e.g. use preset vhs_ghost", lineno, tokens[1][1])
-            name, col = tokens[2]
+                               "e.g. use preset vhs_ghost", lineno, tokens[1][2])
+            name, _nline, col = tokens[2]
             if len(tokens) > 3:
                 raise DslError(f"unexpected text after use preset {name!r}: "
-                               f"{tokens[3][0]!r}", lineno, tokens[3][1])
+                               f"{tokens[3][0]!r}", lineno, tokens[3][2])
             if self.preset_resolver is None:
                 raise DslError(f"cannot resolve preset {name!r} here — "
                                f"preset references need the api", lineno, col)
@@ -1489,10 +1832,10 @@ class _Parser:
             n = sum(1 for op in expanded if op[0] == "fx")
             self._check_cap(n, lineno, col)
             return Layer(kind="use_preset", preset_name=name, expanded=expanded)
-        name, col = tokens[1]
+        name, _nline, col = tokens[1]
         if len(tokens) > 2:
             raise DslError(f"unexpected text after use {name!r}: {tokens[2][0]!r}",
-                           lineno, tokens[2][1])
+                           lineno, tokens[2][2])
         resolved = self._lookup_name(name)
         if resolved is None:
             sugg = _suggest(name, self._all_names())
@@ -1531,7 +1874,7 @@ class _Parser:
         seen_fade = False
         name = as_name
         while i < len(rest):
-            tok, col = rest[i]
+            tok, _tline, col = rest[i]
             if tok in ("fade", "blend"):
                 if seen_fade:
                     raise DslError("blend/fade appears twice on one layer",
@@ -1551,7 +1894,7 @@ class _Parser:
                     raise DslError(
                         f"layer name {name!r} must be lowercase "
                         f"letters/digits/_/-, start with a letter or "
-                        f"digit, max 64 chars", lineno, rest[i + 1][1])
+                        f"digit, max 64 chars", lineno, rest[i + 1][2])
                 i += 2
                 continue
             if tok not in ph_by_param:
@@ -1573,7 +1916,7 @@ class _Parser:
             if i + 1 >= len(rest) or rest[i + 1][0] in ("fade", "blend", "as"):
                 raise DslError(f"parameter {tok!r} needs a value after it",
                                lineno, col)
-            vtok, vcol = rest[i + 1]
+            vtok, _vline, vcol = rest[i + 1]
             idx = ph_by_param[tok]
             if vtok.startswith("?"):
                 if self._placeholder_sink is None:
@@ -1604,7 +1947,7 @@ class _Parser:
                 shown = f"?{pname}" if pname else "?"
                 raise DslError(
                     f"{alias_name} needs a value for {d['param']} "
-                    f"(placeholder {shown})", lineno, rest[0][1])
+                    f"(placeholder {shown})", lineno, rest[0][2])
         if self._body is not None:
             return Layer(kind="alias", alias_name=alias_name, args=None,
                          form="layer", params=dict(params), name=name,
@@ -1631,8 +1974,19 @@ class _Parser:
                      expanded=[("fx", concrete)],
                      fade_written=fade_written)
 
-    def _parse_line(self, tokens, lineno, stack):
-        first, fcol = tokens[0]
+    def _parse_line(self, tokens, lineno, stack, lines=None):
+        """one logical line. the `layer` keyword is optional — a
+        line starting with an effect name is a layer; `layer use
+        <name>`, `layer <alias> ...` and `layer <name> as <effect>
+        ...` keep their keyworded forms. an effect may be written
+        flat (`blur radius 8`) or parenthesised
+        (`blur(radius: 8)`); a bare value on a flat line fills the
+        effect's only parameter (`mirror vertical`). lines is the
+        {lineno: raw} map for the logical line, for paren text.
+        a bare name that is both an effect and a file-defined
+        sub/alias/layer resolves to the definition, with a
+        warning (§1.3) — `layer` is the escape hatch."""
+        first, _fline, fcol = tokens[0]
         if first == "use":
             return self._parse_use(tokens, lineno, stack)
         if first == "block":
@@ -1651,77 +2005,128 @@ class _Parser:
                 lineno, fcol)
         if first == "}":
             raise DslError("} without a block to close", lineno, fcol)
-        if first != "layer":
-            # a bare effect name gets a pointer at the right shape,
-            # not just a rejection — the most common mistake is
-            # forgetting the `layer` word.
-            if first in EFFECTS:
+        if first == "layer":
+            rest = tokens[1:]
+            if not rest:
                 raise DslError(
-                    f"{first!r} is an effect — a layer line reads "
-                    f"`layer {first} <param> <value> ...`",
-                    lineno, fcol)
-            if first == self._defining:
-                raise DslError(
-                    f"block {first} uses itself, directly or through "
-                    f"other blocks", lineno, fcol)
-            resolved = self._lookup_name(first)
-            if resolved is not None:
-                return self._parse_reference(tokens, lineno, resolved,
-                                             stack)
-            sugg = _suggest(first, list(EFFECTS) + self._all_names()
-                            + ["layer", "use", "block", "alias"])
-            if sugg in ("layer", "use", "block", "alias"):
-                raise DslError(
-                    f"each line starts with `layer`, `use`, `block` or "
-                    f"`alias`, got {first!r}; did you mean `{sugg}`?",
-                    lineno, fcol)
-            msg = (f"unknown {first!r} — define it first with "
-                   f"block {first} {{ ... }}, alias {first} ..., or "
-                   f"layer ... as {first}")
-            if sugg:
-                msg += f"; did you mean `{sugg}`?"
-            raise DslError(msg, lineno, fcol)
-        rest = tokens[1:]
-        if not rest:
-            raise DslError("layer needs an effect after it, e.g. layer scanline bands 12",
-                           lineno, fcol)
-        if rest[0][0] == "use":
-            # `layer use <name>` — the use form with the keyword.
-            return self._parse_use([("use", rest[0][1])] + rest[1:], lineno, stack)
-        if rest[0][0] in self.aliases:
-            # the alias layer form: `layer <alias> <param> <value> ...`
-            return self._parse_alias_layer(rest, 1, rest[0][0], None,
-                                           lineno, stack)
-        name = None
-        if (len(rest) >= 3 and rest[1][0] == "as"
-                and (rest[2][0] in EFFECTS
-                     or rest[2][0] in self.aliases)):
-            # name-first form: layer <name> as <effect> ...
-            name = rest[0][0]
-            effect = rest[2][0]
+                    "layer needs an effect after it, e.g. "
+                    "layer scanline bands 12", lineno, fcol)
+            if rest[0][0] == "use":
+                # `layer use <name>` — the use form with the keyword.
+                return self._parse_use(
+                    [("use", rest[0][1], rest[0][2])] + rest[1:],
+                    lineno, stack)
+            if rest[0][0] in self.aliases \
+                    and rest[0][0] not in EFFECTS:
+                # the alias layer form: `layer <alias> <param>
+                # <value> ...` — only when the name is not an
+                # effect: with the keyword, an effect name is an
+                # effect layer (the §1.3 escape hatch).
+                return self._parse_alias_layer(rest, 1, rest[0][0],
+                                               None, lineno, stack)
+            name = None
+            if (len(rest) >= 3 and rest[1][0] == "as"
+                    and (rest[2][0] in EFFECTS
+                         or rest[2][0] in self.aliases)):
+                # name-first form: layer <name> as <effect> ...
+                name = rest[0][0]
+                effect = rest[2][0]
+                i = 3
+                if not NAME_RE.match(name):
+                    raise DslError(
+                        f"layer name {name!r} must be lowercase "
+                        f"letters/digits/_/-, start with a letter or "
+                        f"digit, max 64 chars",
+                        lineno, rest[0][2])
+            else:
+                effect = rest[0][0]
+                i = 1
+                if effect not in EFFECTS:
+                    if effect in self.blocks:
+                        raise DslError(
+                            f"{effect!r} is a block — reference it by "
+                            f"its bare name, not as a layer",
+                            lineno, rest[0][2])
+                    sugg = _suggest(effect, EFFECTS)
+                    msg = (f"unknown effect {effect!r} — expected one "
+                           f"of {', '.join(sorted(EFFECTS))}")
+                    if sugg:
+                        msg += f"; did you mean `{sugg}`?"
+                    raise DslError(msg, lineno, rest[0][2])
+            if effect in self.aliases and effect not in EFFECTS:
+                # name-first alias form: layer <name> as <alias> ...
+                # (an effect name stays an effect layer — §1.3).
+                return self._parse_alias_layer(rest, i, effect, name,
+                                               lineno, stack)
+            return self._parse_effect_layer(rest, i, effect, name,
+                                            lineno, stack, True, lines)
+        # name-first without the keyword: <name> as <effect>
+        # ... — the name is not an effect, so this comes before
+        # the effect check below.
+        if (len(tokens) >= 3 and tokens[1][0] == "as"
+                and (tokens[2][0] in EFFECTS
+                     or tokens[2][0] in self.aliases)):
+            name = tokens[0][0]
+            effect = tokens[2][0]
             i = 3
             if not NAME_RE.match(name):
                 raise DslError(
-                    f"layer name {name!r} must be lowercase letters/digits/_/-, "
-                    f"start with a letter or digit, max 64 chars",
-                    lineno, rest[0][1])
-        else:
-            effect = rest[0][0]
-            i = 1
-            if effect not in EFFECTS:
-                if effect in self.blocks:
-                    raise DslError(
-                        f"{effect!r} is a block — reference it by its "
-                        f"bare name, not as a layer", lineno, rest[0][1])
-                sugg = _suggest(effect, EFFECTS)
-                msg = f"unknown effect {effect!r} — expected one of {', '.join(sorted(EFFECTS))}"
-                if sugg:
-                    msg += f"; did you mean `{sugg}`?"
-                raise DslError(msg, lineno, rest[0][1])
-        if effect in self.aliases:
-            # name-first alias form: layer <name> as <alias> ...
-            return self._parse_alias_layer(rest, i, effect, name,
-                                           lineno, stack)
+                    f"layer name {name!r} must be lowercase "
+                    f"letters/digits/_/-, start with a letter or "
+                    f"digit, max 64 chars",
+                    lineno, tokens[0][2])
+            if effect in self.aliases and effect not in EFFECTS:
+                return self._parse_alias_layer(tokens, i, effect, name,
+                                               lineno, stack)
+            return self._parse_effect_layer(tokens, i, effect, name,
+                                            lineno, stack, False, lines)
+        # no keyword: a file-defined name wins over an effect of
+        # the same name (shadowing, §1.3), with a warning.
+        if (first in self.blocks or first in self.aliases
+                or first in self.named):
+            resolved = self._lookup_name(first)
+            if resolved is not None:
+                if first in EFFECTS:
+                    self.warnings.append(
+                        f"line {lineno}: {first!r} is both an effect and "
+                        f"a definition in this file — the definition "
+                        f"wins; write `layer {first} ...` for the effect")
+                return self._parse_reference(tokens, lineno, resolved,
+                                             stack)
+        if first in EFFECTS:
+            return self._parse_effect_layer(tokens, 1, first, None,
+                                            lineno, stack, False, lines)
+        if first == self._defining:
+            raise DslError(
+                f"block {first} uses itself, directly or through "
+                f"other blocks", lineno, fcol)
+        resolved = self._lookup_name(first)
+        if resolved is not None:
+            return self._parse_reference(tokens, lineno, resolved,
+                                         stack)
+        sugg = _suggest(first, list(EFFECTS) + self._all_names()
+                        + ["layer", "use", "block", "alias"])
+        if sugg in ("layer", "use", "block", "alias"):
+            raise DslError(
+                f"each line starts with `layer`, `use`, `block` or "
+                f"`alias`, got {first!r}; did you mean `{sugg}`?",
+                lineno, fcol)
+        msg = (f"unknown {first!r} — define it first with "
+               f"block {first} {{ ... }}, alias {first} ..., or "
+               f"layer ... as {first}")
+        if sugg:
+            msg += f"; did you mean `{sugg}`?"
+        raise DslError(msg, lineno, fcol)
+
+    def _parse_effect_layer(self, tokens, i, effect, name, lineno,
+                            stack, layer_keyword, lines):
+        """an effect layer's parameters onward: tokens is the token
+        list (the effect name is at index i - 1), i is the first
+        parameter token. flat (`blur radius 8`) or parenthesised
+        (`blur(radius: 8)`); a bare value on a flat line fills the
+        effect's only parameter (`mirror vertical`). returns the
+        Layer, with form/layer_keyword/paren_text set so the
+        serialiser re-emits the line as written."""
         specs = _effect_params(effect)
         params = {}
         fade_blend = "normal"
@@ -1729,125 +2134,177 @@ class _Parser:
         fade_word = "fade"
         fade_written = False
         seen_fade = False
-        while i < len(rest):
-            tok, col = rest[i]
+        form = "flat"
+        paren_text = None
+        bare_param = None
+        if i < len(tokens) and tokens[i][0] == "(":
+            # parenthesised: `blur(radius: 8)` — the pairs are
+            # parsed by _scan_paren_pairs (separator, colon and
+            # value errors per §2.8), then the tail (fade/blend/as)
+            # follows the closing paren.
+            form = "paren"
+            pairs, i, (ol, oc), (cl, cc) = _scan_paren_pairs(
+                tokens, i, effect, lines)
+            if lines is not None:
+                paren_text = _slice_lines(lines, ol, oc, cl, cc)
+            else:
+                paren_text = ", ".join(
+                    f"{n}: {v}" for n, _nl, _nc, v, _vl, _vc in pairs)
+            for tok, pline, pcol, vtok, vline, vcol in pairs:
+                if tok == "mode" and "palette" in params:
+                    # `palette <name> mode <mode>` — the mode
+                    # belongs to the palette just read.
+                    if "palette_mode" in params:
+                        raise DslError(
+                            "palette mode given twice on one layer",
+                            pline, pcol)
+                    params["palette_mode"] = \
+                        self._parse_palette_mode_value(
+                            vtok, vline, vcol, effect)
+                    continue
+                if tok not in specs:
+                    sugg = _suggest(tok, specs)
+                    msg = (f"unknown parameter {tok!r} on {effect} — "
+                           f"expected one of {', '.join(sorted(specs))}")
+                    if sugg:
+                        msg += f"; did you mean `{sugg}`?"
+                    raise DslError(msg, pline, pcol)
+                if tok in params:
+                    raise DslError(
+                        f"parameter {tok!r} appears twice on one layer",
+                        pline, pcol)
+                params[tok] = self._parse_param_value(
+                    effect, tok, vtok, vline, vcol, specs[tok])
+        # the tail: fade/blend, as, and — flat form only — the
+        # parameter pairs and bare values.
+        while i < len(tokens):
+            tok, tline, col = tokens[i]
             if tok in ("fade", "blend"):
                 if seen_fade:
-                    raise DslError("blend/fade appears twice on one layer", lineno, col)
+                    raise DslError(
+                        "blend/fade appears twice on one layer",
+                        tline, col)
                 seen_fade = True
                 fade_word = tok
                 fade_blend, fade_opacity, i = self._parse_fade_ctx(
-                    rest, i, lineno)
+                    tokens, i, tline)
                 fade_written = True
                 continue
             if tok == "as":
-                if i + 1 >= len(rest):
-                    raise DslError("as needs a layer name after it, e.g. as grain",
-                                   lineno, col)
-                name = rest[i + 1][0]
+                if i + 1 >= len(tokens):
+                    raise DslError(
+                        "as needs a layer name after it, e.g. as grain",
+                        tline, col)
+                name = tokens[i + 1][0]
                 if not NAME_RE.match(name):
                     raise DslError(
-                        f"layer name {name!r} must be lowercase letters/digits/_/-, "
-                        f"start with a letter or digit, max 64 chars",
-                        lineno, rest[i + 1][1])
+                        f"layer name {name!r} must be lowercase "
+                        f"letters/digits/_/-, start with a letter or "
+                        f"digit, max 64 chars",
+                        tline, tokens[i + 1][2])
                 i += 2
                 continue
-            # a parameter: <name> <value>
+            if tok in (",", ":"):
+                raise DslError(
+                    f"{tok!r} has no meaning outside a parenthesised "
+                    f"filter", tline, col)
+            if tok == ")":
+                raise DslError("')' without a filter to close",
+                               tline, col)
+            if tok == "(":
+                raise DslError(
+                    f"unexpected '(' on a {effect} layer — a "
+                    f"parenthesised filter reads {effect}(...)",
+                    tline, col)
+            if form == "paren" and tok in BLENDS:
+                # the blend keyword is optional after a closing
+                # paren: `blur(radius: 8) normal 50%`. fade_word is
+                # "" — no keyword was written — so the serialiser
+                # writes the blend bare too.
+                if seen_fade:
+                    raise DslError(
+                        "blend/fade appears twice on one layer",
+                        tline, col)
+                seen_fade = True
+                fade_word = ""
+                fade_blend, fade_opacity, i = self._parse_fade_bare_ctx(
+                    tokens, i, tline)
+                fade_written = True
+                continue
+            if form == "paren":
+                raise DslError(
+                    f"unexpected text after {effect}(...): {tok!r}",
+                    tline, col)
+            # flat form: a parameter pair, or a bare value.
             if tok == "->":
-                raise DslError("unexpected token '->'", lineno, col)
-            if tok not in specs:
-                sugg = _suggest(tok, specs)
-                msg = f"unknown parameter {tok!r} on {effect} — expected one of " \
-                      f"{', '.join(sorted(specs))}"
-                if sugg:
-                    msg += f"; did you mean `{sugg}`?"
-                raise DslError(msg, lineno, col)
-            if tok in params:
-                raise DslError(f"parameter {tok!r} appears twice on one layer",
-                               lineno, col)
-            if i + 1 >= len(rest) or rest[i + 1][0] in ("fade", "blend", "as"):
-                raise DslError(f"parameter {tok!r} needs a value after it",
-                               lineno, col)
-            vtok, vcol = rest[i + 1]
-            spec = specs[tok]
-            ptype = spec.get("type", "unknown")
-            if vtok == "_":
-                raise DslError("'_' is not a placeholder — use '?'",
-                               lineno, vcol)
-            if vtok.startswith("?"):
-                # a placeholder for this parameter, filled at the
-                # use site of the enclosing block/alias.
-                if self._placeholder_sink is None:
+                raise DslError("unexpected token '->'", tline, col)
+            if tok in specs:
+                if tok in params:
                     raise DslError(
-                        f"{vtok!r} is a placeholder — it can only appear "
-                        f"inside a block or alias definition",
-                        lineno, vcol)
-                ph = _placeholder_name(vtok)
-                if ph is None and vtok != "?":
+                        f"parameter {tok!r} appears twice on one layer",
+                        tline, col)
+                if i + 1 >= len(tokens) \
+                        or tokens[i + 1][0] in ("fade", "blend", "as"):
                     raise DslError(
-                        f"invalid placeholder {vtok!r} — a placeholder "
-                        f"is `?` or `?name`, lowercase letters/digits/_/-",
-                        lineno, vcol)
-                idx = self._register_placeholder(ph, effect, tok, spec,
-                                                 lineno, vcol)
-                params[tok] = ParamValue(vtok, Placeholder(ph, idx))
-            else:
-                if ptype == "enum" and tok != "palette":
-                    values = spec.get("values") or []
-                    if values and vtok not in values:
-                        sugg = _suggest(vtok, values)
-                        msg = (f"{effect} {tok} must be one of {', '.join(values)}, "
-                               f"got {vtok!r}")
-                        if sugg:
-                            msg += f"; did you mean `{sugg}`?"
-                        raise DslError(msg, lineno, vcol)
-                params[tok] = _parse_value(vtok, self._rng_for_values(), effect, tok, spec,
-                                           lineno, vcol)
-            i += 2
-            # `palette <name> mode <mode>` — the mode word belongs to
-            # the palette just read, not to a parameter of its own.
-            if tok == "palette" and i < len(rest) and rest[i][0] == "mode":
-                if i + 1 >= len(rest):
-                    raise DslError("mode needs a palette mode after it: "
-                                   "ramp, density, second or bag",
-                                   lineno, rest[i][1])
-                mtok, mcol = rest[i + 1]
-                modes = ["ramp", "density", "second", "bag"]
-                if mtok.startswith("?"):
-                    if self._placeholder_sink is None:
-                        raise DslError(
-                            f"{mtok!r} is a placeholder — it can only "
-                            f"appear inside a block or alias definition",
-                            lineno, mcol)
-                    ph = _placeholder_name(mtok)
-                    if ph is None and mtok != "?":
-                        raise DslError(
-                            f"invalid placeholder {mtok!r} — a placeholder "
-                            f"is `?` or `?name`, lowercase letters/digits/_/-",
-                            lineno, mcol)
-                    idx = self._register_placeholder(
-                        ph, effect, "palette_mode",
-                        {"type": "enum", "values": modes}, lineno, mcol)
-                    params["palette_mode"] = ParamValue(
-                        mtok, Placeholder(ph, idx))
-                elif mtok not in modes:
-                    sugg = _suggest(mtok, modes)
-                    msg = (f"palette mode must be one of {', '.join(modes)}, "
-                           f"got {mtok!r}")
-                    if sugg:
-                        msg += f"; did you mean `{sugg}`?"
-                    raise DslError(msg, lineno, mcol)
-                else:
-                    if "palette_mode" in params:
-                        raise DslError("palette mode given twice on one layer",
-                                       lineno, rest[i][1])
-                    params["palette_mode"] = ParamValue(mtok, mtok)
+                        f"parameter {tok!r} needs a value after it",
+                        tline, col)
+                vtok, vline, vcol = tokens[i + 1]
+                params[tok] = self._parse_param_value(
+                    effect, tok, vtok, vline, vcol, specs[tok])
                 i += 2
-        self._check_cap(1, lineno, fcol)
-        return Layer(kind="effect", effect=effect, params=params, name=name,
-                     fade_blend=fade_blend, fade_opacity=fade_opacity,
-                     fade_word=fade_word, fade_written=fade_written)
-
+                # `palette <name> mode <mode>` — the mode word
+                # belongs to the palette just read, not to a
+                # parameter of its own.
+                if tok == "palette" and i < len(tokens) \
+                        and tokens[i][0] == "mode":
+                    if i + 1 >= len(tokens):
+                        raise DslError(
+                            "mode needs a palette mode after it: "
+                            "ramp, density, second or bag",
+                            tline, tokens[i][2])
+                    mtok, _mline, mcol = tokens[i + 1]
+                    if "palette_mode" in params:
+                        raise DslError(
+                            "palette mode given twice on one layer",
+                            tline, tokens[i][2])
+                    params["palette_mode"] = \
+                        self._parse_palette_mode_value(
+                            mtok, tline, mcol, effect)
+                    i += 2
+                continue
+            # a bare value: only when the effect has exactly one
+            # parameter — it fills that one (`mirror vertical`,
+            # `pixelate 12`). the token has to look like a value for
+            # it (a number for a numeric parameter, one of the values
+            # — or a close typo of one — for an enum): a typo of the
+            # parameter name itself (`scanline bandz 12`) stays an
+            # unknown-parameter error with a did-you-mean, and a
+            # typo of an enum value (`mirror verticall`) stays a
+            # bad-value error naming the value.
+            single = _single_param(effect)
+            if single is not None and single not in params:
+                spec = specs[single]
+                if _token_plausible_for(tok, spec) or (
+                        spec.get("type") == "enum"
+                        and _suggest(tok, spec.get("values") or [])):
+                    params[single] = self._parse_param_value(
+                        effect, single, tok, tline, col, spec)
+                    bare_param = single
+                    i += 1
+                    continue
+            sugg = _suggest(tok, specs)
+            msg = (f"unknown parameter {tok!r} on {effect} — "
+                   f"expected one of {', '.join(sorted(specs))}")
+            if sugg:
+                msg += f"; did you mean `{sugg}`?"
+            raise DslError(msg, tline, col)
+        self._check_cap(1, lineno, tokens[0][2])
+        return Layer(kind="effect", effect=effect, params=params,
+                     name=name, fade_blend=fade_blend,
+                     fade_opacity=fade_opacity, fade_word=fade_word,
+                     fade_written=fade_written,
+                     layer_keyword=layer_keyword, paren_text=paren_text,
+                     bare_param=bare_param, form=form)
 
 def _flatten_layer(layer):
     """expand one model layer into the render ops it renders as.
@@ -1891,9 +2348,10 @@ def compile_dsl(text, seed=0, history_depth=2, preset_resolver=None):
     empty text. ranges roll deterministically from the seed."""
     if not text or not text.strip():
         raise ValueError("empty dsl: give at least one layer line")
-    layers, errors = parse_layers(text, seed, preset_resolver)
-    if errors:
-        raise DslValidationError(errors)
+    parser = _Parser(seed=seed, preset_resolver=preset_resolver)
+    layers = parser.parse_text(text or "")
+    if parser.errors:
+        raise DslValidationError(parser.errors)
     ops = _flatten(layers)
     if not ops:
         raise ValueError("no layers: dsl is only blank lines / comments")
@@ -1920,7 +2378,11 @@ def compile_dsl(text, seed=0, history_depth=2, preset_resolver=None):
             raise ValueError(f"unknown blend {layer.fade_blend!r}")
         blend = blend_cls(opacity=layer.fade_value)
         steps.append(("fx", fx, blend))
-    return Pipeline(steps, seed=seed, history_depth=history_depth)
+    pipeline = Pipeline(steps, seed=seed, history_depth=history_depth)
+    # parse warnings (shadowing etc.) ride on the pipeline so the
+    # validate endpoint and the builder can surface them.
+    pipeline.warnings = list(parser.warnings)
+    return pipeline
 
 
 def count_layers(text):
@@ -1930,10 +2392,10 @@ def count_layers(text):
     closing brace and alias definition lines are not layers."""
     n = 0
     in_block = False
-    for line in (text or "").splitlines():
-        s = line.strip()
-        if not s or s.startswith("#"):
-            continue
+    for _start, group in _logical_lines((text or "").splitlines()):
+        # the logical line's first physical line decides: a
+        # multi-line parenthesised layer counts once.
+        s = group[0][1].strip()
         if in_block:
             if s == "}":
                 in_block = False
@@ -1996,20 +2458,36 @@ def serialize_layer(layer):
         if layer.name:
             parts.append(f"as {layer.name}")
         return " ".join(parts)
-    parts = ["layer", layer.effect]
-    prev_was_palette = False
-    for name, pv in layer.params.items():
-        if name == "palette_mode" and prev_was_palette:
-            # the mode word belongs to the palette just written.
-            parts.append(f"mode {pv.raw}")
-        else:
-            parts.append(f"{name} {pv.raw}")
-        prev_was_palette = (name == "palette")
+    parts = ["layer"] if layer.layer_keyword else []
+    if layer.form == "paren":
+        # the parenthesised form, with the inner text verbatim
+        # (newlines and indentation as written) — never converted
+        # to the flat form.
+        parts.append(f"{layer.effect}({layer.paren_text or ''})")
+    elif getattr(layer, "bare_param", None) is not None:
+        # a bare value (`mirror vertical`) stays bare.
+        parts.append(layer.effect)
+        parts.append(layer.params[layer.bare_param].raw)
+    else:
+        parts.append(layer.effect)
+        prev_was_palette = False
+        for name, pv in layer.params.items():
+            if name == "palette_mode" and prev_was_palette:
+                # the mode word belongs to the palette just written.
+                parts.append(f"mode {pv.raw}")
+            else:
+                parts.append(f"{name} {pv.raw}")
+            prev_was_palette = (name == "palette")
     if layer.name:
         parts.append(f"as {layer.name}")
     if layer.fade_written or layer.fade_blend != "normal" \
             or layer.fade_opacity is not None:
-        parts.append(f"{layer.fade_word} {layer.fade_blend}")
+        if layer.fade_word:
+            parts.append(f"{layer.fade_word} {layer.fade_blend}")
+        else:
+            # a keyword-less blend after a closing paren — written
+            # bare, as it was written.
+            parts.append(layer.fade_blend)
         if layer.fade_opacity is not None:
             parts.append(layer.fade_opacity.raw)
     return " ".join(parts)

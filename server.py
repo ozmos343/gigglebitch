@@ -354,8 +354,14 @@ def validate_dsl(dsl_text: str, seed: int, user_id: str | None = None,
     except Exception as e:
         raise ValueError(f"dsl compiles but does not render: {e}") from e
     # warnings from the dry run (dropped glyphs, bag ignoring
-    # stochastic) ride on the pipeline so the caller can surface them.
-    pipeline.warnings = collect_dsl_warnings(pipeline)
+    # stochastic) ride on the pipeline so the caller can surface them,
+    # after the parse warnings compile_dsl already put there
+    # (shadowing etc.) — de-duplicated, parse warnings first.
+    seen = list(getattr(pipeline, "warnings", []) or [])
+    for w in collect_dsl_warnings(pipeline):
+        if w not in seen:
+            seen.append(w)
+    pipeline.warnings = seen
     return pipeline, layers
 
 

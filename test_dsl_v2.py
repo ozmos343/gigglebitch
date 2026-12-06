@@ -346,7 +346,12 @@ def main():
                  "zero denominator fraction")
     expect_error("layer ascii palette dense cell 10px fade normal\nlayer scanline bands 12px fade normal\n",
                  "does not take px", "px on a count param")
-    expect_error("scanline bands 12\n", "is an effect", "bare effect line")
+    # the `layer` keyword is optional now (paren spec §1): a bare
+    # effect line is a layer, not an error.
+    _bl, _be = parse_layers("scanline bands 12\n")
+    check("bare effect line is a layer (keyword optional)",
+          not _be and len(_bl) == 1 and _bl[0].effect == "scanline"
+          and _bl[0].layer_keyword is False, str(_be))
 
     # ---- ranges (Dec 4 audit, applied): widened extremes parse,
     # out-of-range plain floats and % both fail naming the param ----
@@ -468,8 +473,8 @@ def main():
     check("registry: dsl_syntax is the new syntax",
           "layer <effect>" in reg["dsl_syntax"] and "param=value" not in reg["dsl_syntax"]
           and "| blend" not in reg["dsl_syntax"], "")
-    check("registry: keywords layer/use/as/block/alias/?/blend/fade/mode",
-          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode"],
+    check("registry: keywords layer/use/as/block/alias/?/blend/fade/mode/parens",
+          [k["name"] for k in reg.get("keywords", [])] == ["layer", "use", "as", "block", "alias", "?", "blend", "fade", "mode", "parens"],
           str([k["name"] for k in reg.get("keywords", [])]))
 
     # ---- POST /dsl/validate, when a server answers ----

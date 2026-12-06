@@ -447,6 +447,11 @@ def _resolve_dsl_query(reg, query, customs=None):
         return ("**dsl syntax**\n" + reg.get("dsl_syntax", "") + "\n\n"
                 "example:\n```\nlayer channel_shift amount 3% blend screen 80%\n"
                 "layer scanline bands 12 blend normal\n```")
+    if q in ("parens", "paren", "("):
+        # the parenthesised filter form — answered from the `parens`
+        # keyword entry, whether the query names it or types the
+        # character itself.
+        return _fmt_keyword(reg, "parens")
     if q in ("blend", "blends"):
         return _fmt_blends_list(reg)
     if q in ("palette", "palettes"):

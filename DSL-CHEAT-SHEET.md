@@ -7,9 +7,13 @@ generated from `primitives.json` (registry v2, cross-checked against the giggleb
 ```
 layer <effect> <param> <value> ... [as <name>] [blend <blend> [<opacity>]]
 layer <name> as <effect> <param> <value> ...
+<effect>(<param>: <value>, <param>: <value>) [as <name>] [blend <blend> [<opacity>]]
+<effect> <value> — only when the effect has exactly one parameter
 use <name>
 use preset <name>
 ```
+
+- the `layer` keyword is optional — a line starting with an effect name is a layer (`blur radius 8`); the keyword is the escape hatch when a name is both an effect and a definition in the file.
 
 - one line = one layer. a layer line reads: layer <effect> <param> <value> ... [as <name>] [blend <blend> [<opacity>]]. a name-first line reads: layer <name> as <effect> <param> <value> ... . use <name> re-uses a named layer, use preset <name> inlines another preset. blank lines and lines starting with # are ignored. a..b is a range that rolls deterministically from the seed. values carry their meaning: 35% is a percent (/100), 1/2 is a fraction, 10px is pixels on pixel parameters (cell, wavelength, window, shift, max_gap, radius). the blend is how a layer fades into the one below it: blend screen 80% is a screen blend at 80% — the blend picks HOW the layer and what's underneath combine, the opacity picks HOW MUCH of the layer shows, its transparency relative to the original image. fade is accepted as a synonym for blend and means exactly the same thing. omitting the blend means normal at 1.0. max 20 layers — a use counts as the layers it expands to. every line must use an effect name and parameter names from this registry, and a blend name from this registry — nothing else exists. a % after a number means percent, on float parameters marked as accepting it: 60% is 0.6, checked against the parameter's range. % is not accepted on int, enum, bool, pixel, frequency or angle parameters, or with a space (50 % is an error).
 
@@ -22,6 +26,30 @@ use preset <name>
 - seed defaults to 343. same seed + same DSL + same image = byte-identical render.
 - every effect name, param name, blend, palette and detector must come from this sheet — nothing else exists.
 - a `%` after a number means percent on float parameters marked as accepting it — see ## percentages below.
+
+## parenthesised filters
+
+a filter may also be written with its arguments in parens: `blur(radius: 8)`. pairs inside the parens are `name: value`, separated by a comma, a newline, or both — never neither (`filter(a:1 b:2)` is an error). the blend goes after the closing paren with the keyword optional (`blur(radius: 8) normal 50%`, `blur(radius: 8) fade overlay 60%`); empty parens are valid (`blur()`). `as` works after the paren (`blur(radius: 8) as soft`) or name-first (`soft as blur(radius: 8)`). a paren may span lines — the layout is kept verbatim:
+
+```
+blur(
+  mode: gaussian,
+  radius: 8
+)
+```
+
+no bare values inside parens — `mirror vertical` is flat-form only, and only when the effect has exactly one parameter. `{` is sub-only: a parenthesised filter uses `(` and `)`. the serialiser never converts one form into the other: what you write is what comes back.
+
+the cel-shading sub, rewritten in paren form (the block from ## blocks + aliases):
+
+```
+block celshade {
+  edges(mode: sobel, threshold: 30%)
+  invert
+  blur(mode: gaussian, radius: 8)
+}
+celshade blend soft_light 60%
+```
 
 ## blocks + aliases
 
