@@ -1854,8 +1854,20 @@ async def preview_stream(
 
             def _stream():
                 yield _multipart_part(boundary, first[0], first[1])
-                for ctype, body in parts:
-                    yield _multipart_part(boundary, ctype, body)
+                try:
+                    for ctype, body in parts:
+                        yield _multipart_part(boundary, ctype, body)
+                except ValueError:
+                    # the sidecar stream ended early — a render that
+                    # died or was superseded mid-stream (spec §4).
+                    # end the response cleanly with the closing
+                    # delimiter and no final part, instead of
+                    # letting the exception abort the chunked body
+                    # mid-chunk (which a strict client reads as a
+                    # protocol error, not an early end). the
+                    # frontend reads "no final png" and moves on —
+                    # its render token decides whether to fall back.
+                    pass
                 yield f"--{boundary}--\r\n".encode()
 
             return StreamingResponse(

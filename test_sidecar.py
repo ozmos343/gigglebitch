@@ -790,6 +790,61 @@ def main():
                 check("api same-session: sidecar renders_cancelled +1",
                       h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 1,
                       f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
+
+                # same-session preview: two overlapping
+                # /preview/stream calls — the first stream ends
+                # early with no final png part, the second
+                # completes with one, and the cancelled counter
+                # moves by one. the first stream must end CLEANLY
+                # (a well-formed multipart body, closing delimiter
+                # and all) — a superseded stream is not an error,
+                # so the server must not abort the chunked body
+                # mid-chunk (which a strict client reads as a
+                # protocol error).
+                def _api_preview(session, results, key):
+                    try:
+                        with httpx.stream(
+                                "POST", API_BASE + "/preview/stream",
+                                files={"image": ("tower.png", buf.getvalue(), "image/png")},
+                                data={"dsl": CEL, "seed": "343"}, timeout=60,
+                                headers={"X-Giggle-Session": session},
+                                trust_env=False) as r:
+                            results[key] = (r.status_code, r.read())
+                    except Exception as e:  # noqa: BLE001 — thread errors are data
+                        results[key] = e
+
+                h0 = httpx.get(SIDECAR_URL + "/health", timeout=5,
+                               trust_env=False).json()
+                res = {}
+                t_a = threading.Thread(
+                    target=_api_preview, args=("api-test-session-p", res, "a"),
+                    daemon=True)
+                t_a.start()
+                time.sleep(0.5)
+                with httpx.stream(
+                        "POST", API_BASE + "/preview/stream",
+                        files={"image": ("tower.png", buf.getvalue(), "image/png")},
+                        data={"dsl": CEL, "seed": "343"}, timeout=60,
+                        headers={"X-Giggle-Session": "api-test-session-p"},
+                        trust_env=False) as r_b:
+                    code_b, body_b = r_b.status_code, r_b.read()
+                t_a.join(timeout=60)
+                r_a = res["a"]
+                h1 = httpx.get(SIDECAR_URL + "/health", timeout=5,
+                               trust_env=False).json()
+                code_a, body_a = r_a if isinstance(r_a, tuple) else (None, b"")
+                check("api same-session: second /preview/stream completes with a final png part",
+                      code_b == 200 and b"Content-Type: image/png" in body_b,
+                      f"{code_b} final={'image/png' in str(body_b[:2000])}")
+                check("api same-session: first /preview/stream ends early with no final png part",
+                      code_a == 200 and b"Content-Type: image/png" not in body_a,
+                      f"{code_a} {r_a if not isinstance(r_a, tuple) else len(body_a)}")
+                check("api same-session: first /preview/stream ends cleanly (closing delimiter present)",
+                      code_a == 200 and body_a.rstrip().endswith(b"--"),
+                      f"{code_a} tail={body_a[-40:]!r}" if isinstance(r_a, tuple) else str(r_a))
+                check("api same-session: sidecar previews_cancelled +1",
+                      h1.get("previews_cancelled", 0) - h0.get("previews_cancelled", 0) == 1,
+                      f"{h0.get('previews_cancelled')} -> {h1.get('previews_cancelled')}")
             finally:
                 api.terminate()
                 api.wait(timeout=10)
