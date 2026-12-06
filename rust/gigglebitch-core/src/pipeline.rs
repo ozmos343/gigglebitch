@@ -27,6 +27,8 @@
 //! after rotating (the python `fit_array` step is a no-op for
 //! same-shape effects, so there is no separate fit pass here).
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use crate::blend::{blend_frames, blend_into};
 use crate::effects::{apply_effect, EffectCtx};
 use crate::font::fonts;
@@ -38,10 +40,21 @@ use crate::rng::{secondary_rng, step_rng, step_seed};
 /// render produced (density-mode dropped glyphs, bag ignoring
 /// stochastic) — the python shim surfaces them as
 /// `fx.last_palette_warnings`, exactly like the python engine.
+#[derive(Debug)]
 pub struct RenderResult {
     pub pixels: Vec<u8>,
     pub warnings: Vec<String>,
 }
+
+/// the error string a render returns when it was abandoned
+/// mid-flight — the sidecar's session-token mechanism sets the
+/// flag (spec: render-session-token §2) and the pipeline checks
+/// it at each hook point. the sidecar matches on this exact
+/// string to tell a cancelled render from a failed one, so no
+/// effect may produce it: effect errors are always prefixed
+/// with the effect name, and the pipeline's own errors are
+/// different strings.
+pub const RENDER_CANCELLED: &str = "render cancelled";
 
 /// does this step list need history? only `feedback` reads it.
 fn needs_history(steps: &[Step]) -> bool {
@@ -70,11 +83,21 @@ pub fn render_pixels(
     steps: &[Step],
     seed: i64,
 ) -> Result<RenderResult, String> {
-    render_pixels_with_preview(image_u8, width, height, steps, seed, None)
+    render_pixels_with_preview(image_u8, width, height, steps, seed, None, None)
 }
 
 /// the same render, with the per-layer preview hook attached.
 /// `render_pixels` is this with `preview = None`.
+///
+/// `cancel` is the session-token cancellation flag (spec:
+/// render-session-token §2): when set, the render aborts at the
+/// next hook point — after the current fx op or block exit — and
+/// returns `Err(RENDER_CANCELLED)`. the check runs whether or
+/// not a preview hook is attached, so a buffered /render aborts
+/// the same way a streamed /preview does. `None` means no
+/// cancellation (the in-process and python paths never cancel).
+/// the granularity is between layers, never mid-effect (§3 of
+/// the spec: a single slow layer still runs to completion).
 pub fn render_pixels_with_preview(
     image_u8: &[u8],
     width: usize,
@@ -82,6 +105,7 @@ pub fn render_pixels_with_preview(
     steps: &[Step],
     seed: i64,
     mut preview: Option<&mut dyn FnMut(usize, &Frame)>,
+    cancel: Option<&AtomicBool>,
 ) -> Result<RenderResult, String> {
     let mut cur = Frame::from_u8(width, height, image_u8)?;
     let mut alt = Frame::new(width, height);
@@ -125,6 +149,11 @@ pub fn render_pixels_with_preview(
                 if let Some(p) = preview.as_mut() {
                     p(emitted, &cur);
                     emitted += 1;
+                }
+                // cancellation is checked at each hook point, hook
+                // or no hook — a buffered render aborts here too.
+                if cancel.map_or(false, |c| c.load(Ordering::Relaxed)) {
+                    return Err(RENDER_CANCELLED.to_string());
                 }
             }
             Step::Fx {
@@ -172,6 +201,9 @@ pub fn render_pixels_with_preview(
                 if let Some(p) = preview.as_mut() {
                     p(emitted, &cur);
                     emitted += 1;
+                }
+                if cancel.map_or(false, |c| c.load(Ordering::Relaxed)) {
+                    return Err(RENDER_CANCELLED.to_string());
                 }
             }
         }
@@ -228,7 +260,7 @@ mod tests {
         let plain = render_pixels(&img, w, h, &steps, 343).unwrap();
         let mut seen: Vec<(usize, Vec<u8>)> = Vec::new();
         let mut hook = |i: usize, f: &Frame| seen.push((i, f.to_u8_trunc()));
-        let hooked = render_pixels_with_preview(&img, w, h, &steps, 343, Some(&mut hook))
+        let hooked = render_pixels_with_preview(&img, w, h, &steps, 343, Some(&mut hook), None)
             .unwrap();
         assert_eq!(hooked.pixels, plain.pixels, "hook moved a pixel");
         assert_eq!(hooked.warnings, plain.warnings);
@@ -253,7 +285,55 @@ mod tests {
         let steps = steps_fx(1);
         let a = render_pixels(&img, w, h, &steps, 343).unwrap();
         let b =
-            render_pixels_with_preview(&img, w, h, &steps, 343, None).unwrap();
+            render_pixels_with_preview(&img, w, h, &steps, 343, None, None).unwrap();
         assert_eq!(a.pixels, b.pixels);
+    }
+
+    #[test]
+    fn cancel_flag_aborts_at_the_next_hook_point() {
+        // the flag is set from inside the hook, after the first
+        // emission: the render must stop there, not run the
+        // remaining layers to completion.
+        let w = 4usize;
+        let h = 3usize;
+        let img: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
+        let steps = steps_fx(4);
+        let flag = AtomicBool::new(false);
+        let flag_ref = &flag;
+        let mut hook = move |_i: usize, _f: &Frame| {
+            flag_ref.store(true, Ordering::Relaxed);
+        };
+        let err = render_pixels_with_preview(
+            &img, w, h, &steps, 343, Some(&mut hook), Some(&flag),
+        )
+        .unwrap_err();
+        assert_eq!(err, RENDER_CANCELLED);
+    }
+
+    #[test]
+    fn cancel_flag_aborts_without_a_hook() {
+        // the check runs at the hook points even when no preview
+        // hook is attached — a buffered /render aborts too.
+        let w = 4usize;
+        let h = 3usize;
+        let img: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
+        let steps = steps_fx(4);
+        let flag = AtomicBool::new(true);
+        let err = render_pixels_with_preview(&img, w, h, &steps, 343, None, Some(&flag))
+            .unwrap_err();
+        assert_eq!(err, RENDER_CANCELLED);
+    }
+
+    #[test]
+    fn cancel_flag_unset_renders_to_completion() {
+        let w = 4usize;
+        let h = 3usize;
+        let img: Vec<u8> = (0..w * h * 3).map(|i| (i % 251) as u8).collect();
+        let steps = steps_fx(2);
+        let flag = AtomicBool::new(false);
+        let out =
+            render_pixels_with_preview(&img, w, h, &steps, 343, None, Some(&flag))
+                .unwrap();
+        assert_eq!(out.pixels, render_pixels(&img, w, h, &steps, 343).unwrap().pixels);
     }
 }
