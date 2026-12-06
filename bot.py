@@ -190,9 +190,9 @@ _DETECTOR_DESCRIPTIONS = {
 }
 
 _DSL_HELP_OVERVIEW = (
-    "ask me about any effect, blend, palette, detector, block or alias — e.g. "
+    "ask me about any effect, blend, palette, detector, sub or alias — e.g. "
     "`help scanline`, `help overlay`, `help wet_socks`, `help fade`, "
-    "`help block`, `help alias`, `help syntax`. or run `/dsl` for the full cheat sheet as a file."
+    "`help sub`, `help alias`, `help syntax`. or run `/dsl` for the full cheat sheet as a file."
 )
 
 
@@ -702,7 +702,7 @@ async def glitch(
 
 # ---------- /dsl ----------
 
-@bot.tree.command(name="dsl", description="gigglebitch dsl cheat sheet — full sheet, or help on one filter/blend/palette/block/alias")
+@bot.tree.command(name="dsl", description="gigglebitch dsl cheat sheet — full sheet, or help on one filter/blend/palette/sub/alias")
 @app_commands.describe(query="an effect, blend, palette or detector — or blend, fade, syntax, blends, palettes, detectors")
 @app_commands.autocomplete(query=dsl_query_autocomplete)
 async def dsl_cmd(interaction: discord.Interaction, query: str | None = None):

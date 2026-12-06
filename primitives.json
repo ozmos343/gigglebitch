@@ -87,7 +87,7 @@
   "edges",
   "saturation"
  ],
- "dsl_syntax": "one line = one layer. a layer line reads: layer <effect> <param> <value> ... [as <name>] [blend <blend> [<opacity>]]. the `layer` keyword is optional — an effect name starts a layer. a filter may also be parenthesised: `blur(radius: 8)` — pairs are `name: value`, separated by a comma, a newline, or both, never neither; the blend follows the closing paren with the keyword optional (`blur(radius: 8) normal 50%`); `as` works after the paren or name-first; empty parens are valid. a bare value is allowed only on a flat line when the effect has exactly one parameter (`mirror vertical`), never inside parens. use <name> re-uses a layer; use preset <name> inlines a preset. blank lines and # lines are ignored; a..b rolls deterministically from the seed. values carry their meaning: 35% is a percent, 1/2 a fraction, 10px pixels on pixel parameters; % is only on float parameters marked as accepting it (60% is 0.6, checked against the range), never on int, enum, bool, pixel, frequency or angle parameters, or with a space. the blend is how a layer fades (blend screen 80% is a screen blend at 80%; fade is accepted as a synonym for blend); omitting it means normal at 1.0. max 20 layers — a use counts as the layers it expands to. every effect, parameter and blend name must come from this registry — nothing else exists. a block is a named group: block <name> {, one line per filter, then }. reference it by its bare name, or with arguments (celshade 30%); it renders against a snapshot of the canvas before the block, blending back with the reference line's blend (the exit blend). a block is sealed: inner layers only see the previous layer's output, never the base. a ? inside a block is a placeholder the reference fills. an alias is one parametrized effect: alias <name> <effect> <param> <value-or-?> ... — then softblur 8; unfilled placeholders are an error.",
+ "dsl_syntax": "one line = one layer. a layer line reads: layer <effect> <param> <value> ... [as <name>] [blend <blend> [<opacity>]]. the `layer` keyword is optional — an effect name starts a layer. a filter may also be parenthesised: `blur(radius: 8)` — pairs are `name: value`, separated by a comma, a newline, or both, never neither; the blend follows the closing paren with the keyword optional (`blur(radius: 8) normal 50%`); `as` works after the paren or name-first; empty parens are valid. a bare value is allowed only on a flat line when the effect has exactly one parameter (`mirror vertical`), never inside parens. use <name> re-uses a layer; use preset <name> inlines a preset. blank lines and # lines are ignored; a..b rolls deterministically from the seed. values carry their meaning: 35% is a percent, 1/2 a fraction, 10px pixels on pixel parameters; % is only on float parameters marked as accepting it (60% is 0.6, checked against the range), never on int, enum, bool, pixel, frequency or angle parameters, or with a space. the blend is how a layer fades (blend screen 80% is a screen blend at 80%; fade is accepted as a synonym for blend); omitting it means normal at 1.0. max 20 layers — a use counts as the layers it expands to. every effect, parameter and blend name must come from this registry — nothing else exists. a sub is a named group of filters — a subroutine. define it once at the top of the file: sub <name>(<arg>, ...) {, then one filter line per line, then } alone on a line. declare each argument in the signature: name is optional and defaults to empty, name: <default> is optional with a default, name! is required. inside the body, put an argument where a value goes, with a $ in front: threshold $edge. a sub renders against a snapshot of the canvas as it was before the sub started: the first inner line takes that snapshot as its input, inner lines run serially in definition order each with its own blend, and the group result blends back into the snapshot with the blend on the reference line. a sub is sealed — inner lines only ever see the previous layer's output, never the sub's base. call a sub by its bare name, with its arguments positionally like any other filter: celshade 30% blend soft_light 60%. an alias is a parametrized single effect — a lambda: alias <name> <effect> <param> <value> ... , with ? where a value is supplied at the use site. use an alias as a layer line (layer <alias> <param> <value> ...) or by bare name. a ? hole is optional — leave it out and the parameter is omitted. ? is for aliases only; subs use declared arguments and $. define a sub, alias, or layer before you use it. a preset is not parametrized — if the user wants variation, define a sub with arguments, do not parametrize the preset. canonical example — cel shading: sub celshade(edge: 0.3) { layer edges mode sobel threshold $edge / layer invert / layer blur mode gaussian radius 8 } then celshade blend soft_light 60%. a sub reference's blend is the sub's exit blend (not a layer fade); a sub with no arguments takes none; subs nest by reference, max 3 deep; definitions live at the top level; an unfilled optional argument omits the parameter — it does not invent a value.",
  "effects": [
   {
    "description": "the classic VHS / RGB-split look: each colour channel is rolled sideways and slightly up/down by a random amount, so red, green and blue fringes separate at edges. small amounts read as a misaligned print, large amounts as a broken signal.",
@@ -905,19 +905,29 @@
    "usage": "layer ascii palette dense cell 10 as grain"
   },
   {
-   "name": "block",
-   "description": "a named group of filters: block <name> {, one filter line per line, then } alone on a line. reference it by its bare name (celshade) or with arguments (celshade 30%, celshade threshold 30%). a block renders against a snapshot of the canvas as it was before the block started; inner lines run in definition order, each with its own blend; the group result blends back into the snapshot with the blend on the reference line. a block with no placeholders takes no arguments. blocks nest by reference, max 3 deep; definitions live at the top level.",
-   "usage": "block celshade {\nlayer edges mode sobel threshold 30%\nlayer invert\nlayer blur mode gaussian radius 8\n}\ncelshade blend soft_light 60%"
+   "description": "defines a named group of filters, a subroutine: sub <name>(<arg>, ...) { ... } at the top of the file, one filter line per line, } alone on a line. declare arguments in the signature (name optional, name: <default> defaulted, name! required) and use them in the body as $name. reference it by bare name with its arguments positionally and its blend on the same line. a sub renders against a snapshot of the canvas as it was before the sub started and blends back into it — inner lines only ever see the previous layer's output.",
+   "name": "sub",
+   "usage": "sub celshade(edge: 0.3) {\nlayer edges mode sobel threshold $edge\nlayer invert\nlayer blur mode gaussian radius 8\n}\ncelshade blend soft_light 60%"
   },
   {
+   "description": "defines a parametrized single effect, a lambda: alias <name> <effect> <param> <value> ... , with ? where a value is supplied at the use site. use it as a layer line or by bare name. a ? hole is optional — leave it out and the parameter is omitted. ? is for aliases only.",
    "name": "alias",
-   "description": "a parametrized single effect: alias <name> <effect> <param> <value-or-?> ... — one real effect, with ? (or ?name) where a value must be supplied at the use site. use it as a layer (layer softblur radius 8) or by its bare name (softblur 8, softblur radius 8). aliases are local to the preset file; using one without filling every placeholder is an error.",
-   "usage": "alias softblur blur mode gaussian radius ?\nlayer softblur radius 8"
+   "usage": "alias softblur blur mode gaussian radius ?\nsoftblur 12"
   },
   {
+   "description": "a placeholder in an alias definition — fill it at the use site, positionally in definition order or by name. ? is for aliases only; in a sub, declare the argument in the signature and use $name.",
    "name": "?",
-   "description": "a placeholder for a value supplied at the use site: ? inside a block or alias definition marks a value the reference line must fill — layer edges mode sobel threshold ? in block celshade { ... }, then celshade 30% fills it. ?name is the named form, filled by name (celshade threshold 30%) or positionally. a ? where a name is expected is an error; using a block or alias without filling every placeholder is an error.",
-   "usage": "layer edges mode sobel threshold ?"
+   "usage": "alias softblur blur radius ?"
+  },
+  {
+   "description": "references a sub's declared argument where a value goes: threshold $edge. $ is always an argument, a bare word is always a literal.",
+   "name": "$",
+   "usage": "layer edges mode sobel threshold $edge"
+  },
+  {
+   "description": "marks a sub argument required in the signature: edge! must be supplied at every use site.",
+   "name": "!",
+   "usage": "sub celshade(edge!) { ... }"
   },
   {
    "name": "blend",
