@@ -37,11 +37,14 @@ a harness that rejects the tools param is probed once, then the
 turn falls back to the plain flow with no behaviour change.
 """
 
+import contextvars
 import hashlib
 import io
 import json
+import logging
 import re
 import secrets
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -51,6 +54,63 @@ import httpx
 
 from store import BUILDER_DIR as _DATA_BUILDER_DIR
 from store import DATA_DIR
+
+# ---------- correlatable logging ----------
+# every log line carries [rid=...] from a contextvar. server.py's
+# request-id middleware sets it from the X-Request-ID header (or
+# generates one) for each http request; the bot sends one id per
+# user message / turn attempt, so a slow or failed turn can be
+# co-located across the bot journal and the api journal by that id.
+# run_turn runs off the event loop via asyncio.to_thread, and
+# to_thread copies the context, so the rid survives into this thread.
+# each logger owns its own stderr handler (propagate off) so the
+# lines reach the journal regardless of uvicorn's logging config.
+request_id_ctx: contextvars.ContextVar[str] = contextvars.ContextVar(
+    "giggle_request_id", default="-")
+
+
+def set_request_id(rid: str | None):
+    """set the correlation id for the current request; returns the
+    token to reset it with."""
+    return request_id_ctx.set(rid or "-")
+
+
+def reset_request_id(token) -> None:
+    request_id_ctx.reset(token)
+
+
+def get_request_id() -> str:
+    return request_id_ctx.get()
+
+
+class _RidAdapter(logging.LoggerAdapter):
+    def process(self, msg, kwargs):
+        return "[rid=%s] %s" % (request_id_ctx.get(), msg), kwargs
+
+
+def make_rid_logger(name: str) -> logging.LoggerAdapter:
+    """a logger that prefixes every line with the request's rid.
+    server.py uses this too (imported from here, the shared module)."""
+    logger = logging.getLogger(name)
+    logger.setLevel(logging.INFO)
+    if not logger.handlers:
+        handler = logging.StreamHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(name)s %(message)s"))
+        logger.addHandler(handler)
+    logger.propagate = False
+    return _RidAdapter(logger, {})
+
+
+log = make_rid_logger("gigglebitch.builder")
+
+
+def _short_dsl(dsl_text: str) -> str:
+    """first line of a dsl, truncated — enough to recognise it in a
+    log, never a full preset dump."""
+    first = (dsl_text or "").splitlines()[0] if (dsl_text or "").strip() else ""
+    return first[:200]
+
 
 BASE_DIR = Path(__file__).resolve().parent
 REGISTRY_PATH = BASE_DIR / "primitives.json"
@@ -667,23 +727,33 @@ def run_turn(session: dict, user_message: str, validate, registry_text: str | No
         raise ValueError("no model is available from the harness right now — try again in a bit")
 
     messages = build_turn_messages(session, message, reg_text)
+    turn_t0 = time.monotonic()
+    log.info("turn start session=%s user=%s models=%s msg=%.80s",
+             session.get("id"), session.get("owner_id"), ",".join(models),
+             message.replace("\n", " "))
     last_error = ""
     tools_ok = True
     for model in models:
+        t0 = time.monotonic()
         try:
             reply, tools_used, tools_ok = _model_dsl_reply(model, messages, validate, tools_ok)
         except Exception as e:
             last_error = f"{model}: {e}"
+            log.info("turn model=%s failed after %.1fs: %s", model, time.monotonic() - t0, e)
             continue  # model down / 502 — fall through to the next $0 model
         dsl_text = extract_dsl(reply)
         if not dsl_text.strip():
             last_error = f"{model}: no dsl in reply"
+            log.info("turn model=%s no dsl in reply after %.1fs tools=%s",
+                     model, time.monotonic() - t0, ",".join(tools_used))
             continue
         try:
             validate(dsl_text, 343)
         except ValueError as e:
             # one repair attempt with the same model, showing it the error
             last_error = f"{model}: invalid dsl: {e}"
+            log.info("turn model=%s invalid dsl after %.1fs tools=%s: %s — repairing",
+                     model, time.monotonic() - t0, ",".join(tools_used), e)
             try:
                 repair = messages + [
                     {"role": "assistant", "content": reply},
@@ -698,6 +768,8 @@ def run_turn(session: dict, user_message: str, validate, registry_text: str | No
                 validate(dsl_text, 343)
             except Exception as e2:
                 last_error = f"{model}: repair failed: {e2}"
+                log.info("turn model=%s repair failed after %.1fs: %s",
+                         model, time.monotonic() - t0, e2)
                 continue
         # valid dsl — record the turn and keep it
         session["dsl"] = dsl_text
@@ -708,5 +780,10 @@ def run_turn(session: dict, user_message: str, validate, registry_text: str | No
         session["turns"] = session.get("turns", 0) + 1
         session["updated_at"] = now_iso()
         _update_session(session)
+        log.info("turn ok session=%s model=%s tools=%s turns=%s total=%.1fs dsl=%.200s",
+                 session.get("id"), model, ",".join(tools_used), session["turns"],
+                 time.monotonic() - turn_t0, _short_dsl(dsl_text))
         return session, model, tools_used
+    log.warning("turn failed session=%s after %.1fs: no model produced a valid dsl — last error: %s",
+                session.get("id"), time.monotonic() - turn_t0, last_error)
     raise ValueError(f"no model produced a valid dsl — last error: {last_error}")
