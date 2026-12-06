@@ -50,7 +50,7 @@ render on the worker.
   having timed out and gone away).
 - `rust/gigglebitch-core/src/pipeline.rs`: `render_pixels_with_preview`
   takes an optional observation-only hook, called after each fx op and
-  each block-exit op. the preview hangs its downscale + JPEG encode
+  each sub-exit op. the preview hangs its downscale + JPEG encode
   off this hook. the hook is the natural place for a cancellation
   check: it already runs once per layer.
 - `gigglebitch/_rust.py`: `render_sidecar` (line 255) posts multipart
@@ -112,7 +112,7 @@ render on the worker.
 - when a new job arrives:
   - same token as the in-flight job → set the in-flight job's flag.
     the pipeline checks the flag at each hook point (after each fx
-    op and each block exit) and aborts, returning a `Cancelled`
+    op and each sub exit) and aborts, returning a `Cancelled`
     result. the worker drops the result, does not count it as
     completed or failed, and takes the next job.
   - same token as the queued job → drop the queued job without

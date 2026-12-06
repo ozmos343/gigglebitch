@@ -58,8 +58,8 @@ no invented params), and ends with open questions for oz.
   braced form shape 15:18 CST, `as` clarified 18:53 CST, multi-line
   allowed 18:54 CST, commas optional and worth it 19:18 CST).
   the form was braces first and became parens Dec 5, 2026 20:28
-  CST — parens disambiguate a filter arg list from a block
-  definition, `{` stays block-only; pairs are separated by a
+  CST — parens disambiguate a filter arg list from a sub
+  definition, `{` stays sub-only; pairs are separated by a
   comma, a newline, or both, never neither. the blend comes after
   the closing paren, and the serialiser preserves whichever form
   a line was written in. the mirror becomes span-based for paren
@@ -109,20 +109,31 @@ param is a v2 grammar question as much as an engine one.
   `x-harness-user` are the mechanism that already works); the `model`
   column records the intended model, the served model is discarded by the
   adapters. cost prices off the served model's advertised pricing.
-- [`blocks-aliases-design.md`](blocks-aliases-design.md) — blocks + aliases
-  for the DSL (oz approved writing it Dec 5, 2026 01:13 CST, "just want it
-  to be implemented"). a block is a named, parametrized group of filters
-  that renders against a snapshot of the canvas as it was before the block
-  started, inner lines serially, blending back with the block's own blend;
-  a block is sealed — inner lines only ever see the previous layer's
-  output, never the base. an alias is a parametrized single effect (a
-  block is the group version). placeholders are `?` (canonical; `_` is
-  not accepted), filled at the use site positionally or by name; a preset
-  is not parametrized. worked example is cel shading (edges + invert +
-  gaussian blur). oz's example `->` is decided not-syntax. grammar,
-  snapshot semantics (separate stack from history), alias scope (local
-  to the preset file), builder-prompt teaching, IDE needs, ordered
-  implementation steps.
+- [`subs-args-design.md`](subs-args-design.md) — subs + aliases
+  for the DSL (oz approved writing it Dec 5, 2026 21:13 CST).
+  supersedes `blocks-aliases-design.md` (the block +
+  `?`-placeholder design, built Dec 5, 2026 — replaced, not
+  extended; the old spec is in git history only). a sub is a
+  named, parametrized group of filters — a subroutine: it
+  declares its arguments in a signature (`name` optional,
+  `name: <default>` defaulted, `name!` required), references
+  them in its body with `$`, and is called positionally like
+  any other filter. it renders against a snapshot of the
+  canvas as it was before the sub started, inner lines
+  serially, blending back with the sub's own blend; a sub is
+  sealed — inner lines only ever see the previous layer's
+  output, never the base. an alias is a parametrized single
+  effect — a lambda: its arguments are the `?` holes in its
+  one effect line, filled positionally left to right, optional
+  by default (unfilled omits the parameter). `?` is
+  alias-only; `block` is removed (a `block` line errors with
+  a pointer to `sub`); `as` on a sub reference is unnecessary
+  — the identifier is the subname. worked example is cel
+  shading (edges + invert + gaussian blur). grammar, snapshot
+  semantics (separate stack from history), alias scope (local
+  to the preset file), builder-prompt teaching, IDE needs,
+  ordered implementation steps (including retiring
+  `test_blocks.py` for `test_subs.py`).
 - [`rust-engine-core-design.md`](rust-engine-core-design.md) — rewrite
   the memory-intensive pixel loop in Rust (one crate, `gigglebitch-core`,
   PyO3 bindings); the API, DSL, store, builder, bot, and frontend stay
@@ -131,14 +142,14 @@ param is a v2 grammar question as much as an engine one.
   a compat target — verification is behavioural/structural, never hash
   equality. covers the crate layout, the exact PyO3 boundary, the
   buffer model (two f32 frame buffers ping-pong, lazy history depth 1,
-  block snapshot stack; ~60–130 MB peak at 1920×1280 vs ~381 MB today),
+  sub snapshot stack; ~60–130 MB peak at 1920×1280 vs ~381 MB today),
   f32 + Rust-side determinism, per-effect porting notes, the
   verification plan, a flagged rollout, the Glitché-parity effects that
   land in the Rust core's first build (grayscale, pixelate, rotate,
   mirror, lcd, polygon, noise, emoji-ascii; the 3D luminance family,
   liquify, and the six name-only presets deferred or blocked on oz),
-  and block semantics (snapshot stack, sealed-room). depends on
-  `specs/blocks-aliases-design.md`, which has now landed. **status,
+  and sub semantics (snapshot stack, sealed-room). depends on
+  `specs/subs-args-design.md`, which has now landed. **status,
   Dec 5, 2026: built** — the crate lives in
   `rust/gigglebitch-core/`, behind `GIGGLE_RUST_CORE=1` (default
   python; cutover is oz's call). all 21 ported effects + the 8

@@ -10,8 +10,8 @@ settled.
 
 the form was braces first (`blur { radius: 8 }`, decided Dec 5,
 2026 15:18 CST) and became parens the same evening (Dec 5, 2026
-20:28 CST): parens disambiguate a filter arg list from a block
-definition, which also uses braces. `{` stays block-only; `(` is
+20:28 CST): parens disambiguate a filter arg list from a sub
+definition, which also uses braces. `{` stays sub-only; `(` is
 filter args. the change is terminological plus the separator rule
 (§2.2) — every other decision carries over unchanged.
 
@@ -77,7 +77,7 @@ decisions, with dates:
   is an error — `"'blur' is an effect — a layer line reads
   `layer blur <param> <value> ...`"` — which is the exact line
   the layer-optional change touches: that error becomes a layer.
-  a bare name that resolves to a layer, alias or block goes to
+  a bare name that resolves to a layer, alias or sub goes to
   `_parse_reference` (line 1274); anything else is an unknown-name
   error with a "did you mean" suggestion.
 - **name-first form** (`dsl.py`, `_parse_line`, ~line 1700):
@@ -98,15 +98,15 @@ decisions, with dates:
   (`BlockDef.text`, re-emitted as-is by `serialize_document`,
   line 2024) — the same verbatim treatment is the model for
   paren layout (see §3).
-- **blocks already span lines** (`_parse_block`, line 718):
-  a block header opens a brace and the body runs until the
+- **subs already span lines** (`_parse_sub`, line 718):
+  a sub header opens a brace and the body runs until the
   matching close. the paren form extends the same mechanism —
   delimiter-depth tracking across lines — it does not invent
-  one. and the paren change simplifies the block side: `{` and
-  `}` now mean blocks and only blocks, so the parser never has
+  one. and the paren change simplifies the sub side: `{` and
+  `}` now mean subs and only subs, so the parser never has
   to ask which kind of group a brace opens.
 - **the registry** (`primitives.json`, `keywords` list, line
-  891): `layer`, `use`, `as`, `block`, `alias`, `?`, `blend`,
+  891): `layer`, `use`, `as`, `sub`, `alias`, `?`, `blend`,
   `fade`, `mode`. parens `(`, `)`, `:` and `,` are syntax tokens,
   not keywords — they need no registry entry, but the cheat
   sheet, the bot's `/dsl` answers and the IDE docs strip all
@@ -172,10 +172,10 @@ through to the reference rules (§1.3).
 
 ### 1.3 precedence: a bare name that is both
 
-one shared namespace per file for layers, blocks and aliases
-(blocks spec) — effect names live in the registry, not in that
+one shared namespace per file for layers, subs and aliases
+(subs spec) — effect names live in the registry, not in that
 namespace, so a bare name can match both an effect and a
-file-defined block or alias. recommended: **the file's own
+file-defined sub or alias. recommended: **the file's own
 definition wins**, with a validate warning that the name shadows
 an effect of the same name. the `layer` keyword is the escape
 hatch that keeps the effect reachable: `layer blur radius 8`
@@ -185,7 +185,7 @@ forbidding a naming choice the user made deliberately.
 
 the existing error stays for the genuinely unknown: a bare name
 that matches nothing is still `unknown 'x' — define it first
-with block x { ... }, alias x ..., or layer ... as x` (plus a
+with sub x(...) { ... }, alias x ..., or layer ... as x` (plus a
 "did you mean" where one exists). the only error that goes away
 is the "is an effect — a layer line reads ..." one, which becomes
 a layer instead.
@@ -265,8 +265,8 @@ blur(
 
 indentation is whitespace; the parser does not care. a
 parenthesised layer is one layer whatever lines it occupies, and
-it counts 1 toward the 20-layer cap. parens nest with blocks: a
-parenthesised filter inside a `block { }` body is a normal inner
+it counts 1 toward the 20-layer cap. parens nest with subs: a
+parenthesised filter inside a `sub { }` body is a normal inner
 layer, and the two bracket kinds stay visually distinct — which
 is why the form is parens and not braces.
 
@@ -316,11 +316,14 @@ alias softblur blur(radius: ?)
 softblur 12
 ```
 
-the `?` token is already a registry keyword (blocks spec), and
+the `?` token is already a registry keyword (subs spec), and
 the fill rules are the same as the flat form — positional or
-by name, unfilled is a validate error naming the placeholder.
-a parenthesised alias use at the use site is the same alias:
-`softblur 12` does not need parens.
+by name, unfilled omits the parameter. a parenthesised alias
+use at the use site is the same alias: `softblur 12` does not
+need parens. **`?` is alias-only** (subs spec §0): a `?`
+inside a sub body's parens is an error, and a sub body's
+paren-form value slot holds a `$` argument reference instead
+(`blur(radius: $edge)`).
 
 ### 2.7 the tokenizer
 
@@ -397,7 +400,7 @@ consequences:
   converts one form into the other.
 - `POST /dsl/validate`'s `normalized` round-trips both forms —
   a paren preset validates to itself, a flat one to itself.
-- the 20-layer cap counts a paren layer as 1, a block reference
+- the 20-layer cap counts a paren layer as 1, a sub reference
   as its expanded layers, a definition as 0 — unchanged from
   today.
 
@@ -411,7 +414,7 @@ the mirror becomes span-based for paren layers:
 
 - each layer tracks its span — start line and end line in the
   text — alongside its model. a flat layer's span is one line;
-  a paren layer's span is its paren block.
+  a paren layer's span is its paren span.
 - a panel deletion removes the layer's whole span, not one line
   (the same text-edit rule as the layer-row deletion fix: a panel
   deletion is a text edit).
@@ -423,7 +426,7 @@ the mirror becomes span-based for paren layers:
   not do that.
 - `canonDsl` (which drops blank lines before comparing) gains
   the same treatment for paren layout: the comparison is over
-  the model, not the whitespace inside a paren block — so a
+  the model, not the whitespace inside a paren span — so a
   panel write does not mark the text dirty over its own
   formatting.
 - autocomplete inside parens is slot-aware like the flat form:
@@ -455,7 +458,7 @@ the mirror becomes span-based for paren layers:
   cheat sheet and the bot's `/dsl` answers all read.
 - **cheat sheet** (`DSL-CHEAT-SHEET.md`): a parens section —
   the shape, the separator rule, multi-line, the blend after
-  `)`, and the optional keyword — with the cel-shading block
+  `)`, and the optional keyword — with the cel-shading sub
   rewritten in paren form as the worked example.
 - **bot** (`/dsl query:`): the registry answers gain a parens
   entry, so `/dsl query:parens` and `/dsl query:(` both describe

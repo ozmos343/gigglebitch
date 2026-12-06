@@ -9,7 +9,7 @@ the API, the DSL parser, the store, the builder, the bot, the frontend.
 the Rust core takes a decoded image and a flat, already-compiled step
 list and returns pixels. buffers are f32, reused across layers (two
 frame buffers ping-pong, not one allocation per effect), history is a
-single optional snapshot, block bases live on a snapshot stack. expected
+single optional snapshot, sub bases live on a snapshot stack. expected
 peak at 1920×1280 is ~60–130 MB against today's ~381 MB. renders will
 not be byte-identical to the Python engine and do not have to be —
 see §0.
@@ -121,7 +121,7 @@ rust/gigglebitch-core/
   src/
     lib.rs          — PyO3 module definition, the render() entry point
     pipeline.rs     — Pipeline::run: the step loop, seed handling,
-                      history, block snapshot stack
+                      history, sub snapshot stack
     frame.rs        — Frame: an f32 RGB buffer + dimensions; u8<->f32
                       conversion (truncating, like numpy astype), resize
     rng.rs          — deterministic per-step RNG (see §4.2)
@@ -222,8 +222,8 @@ Step = {
     "blend": "screen",             # blend name
     "opacity": 0.8,                # float 0..1
     "index": 0,                    # step position (for seed derivation)
-    "op": "effect",                # or "block_push" / "block_pop"
-                                   # once blocks land (§9)
+    "op": "effect",                # or "sub_push" / "sub_pop"
+                                   # once subs land (§9)
 }
 ```
 
@@ -296,8 +296,8 @@ the accumulator lives in one f32 buffer, the effect output in a
 second, and the blend writes back into one of them in place. an
 effect that can write in place does; an effect that needs a scratch
 buffer reuses a single scratch buffer owned by the pipeline, sized
-once to the frame. history is one optional f32 snapshot. block bases
-live on a stack of f32 buffers, one per open block. that is the whole
+once to the frame. history is one optional f32 snapshot. sub bases
+live on a stack of f32 buffers, one per open sub. that is the whole
 model — the combinatorial explosion in the Python engine is
 per-effect temporaries plus 3 history snapshots plus a fresh blend
 output per layer, and this design removes all three.
@@ -312,7 +312,7 @@ output per layer, and this design removes all three.
 | one plane (h,w) | f32 | **9.8 MB** |
 | one plane (h,w) | u8 / bool | **2.5 MB** |
 
-steady state for a render with no feedback and no blocks:
+steady state for a render with no feedback and no subs:
 
 - acc buffer (f32): 29.5 MB
 - fx output buffer (f32): 29.5 MB
@@ -320,7 +320,7 @@ steady state for a render with no feedback and no blocks:
 - **pipeline peak ≈ 80 MB**
 
 with `feedback` in the stack (lazy history, one f32 snapshot):
-**≈ 110 MB**. with a block open as well (one base snapshot):
+**≈ 110 MB**. with a sub open as well (one base snapshot):
 **≈ 140 MB**. add the Rust runtime + PyO3 + the two u8
 boundary copies (~15 MB) and the realistic process peak is
 **~100–160 MB worst case, ~60–90 MB typical** — against today's
@@ -385,10 +385,10 @@ frames are owned by the pipeline (`Vec<f32>` in a `Frame` struct
 with width/height). effects borrow `&Frame` and write into a
 `&mut Frame` the pipeline hands them — no effect owns a frame, no
 effect returns a freshly allocated frame. the snapshot stack
-(`Vec<Frame>`) owns the block bases and the history snapshot; a
+(`Vec<Frame>`) owns the sub bases and the history snapshot; a
 snapshot is a clone of the accumulator at push time (one 29.5 MB
-copy per open block — the honest cost of a block, and the reason
-nesting depth is the bound). when a block closes, its base is
+copy per open sub — the honest cost of a sub, and the reason
+nesting depth is the bound). when a sub closes, its base is
 popped, blended into, and dropped — the memory is freed, not
 leaked into the next layer.
 
@@ -720,7 +720,7 @@ reportedly shows no discernible variation (possibly a no-op or
 near-no-op, lowest priority).
 
 name collision, flag it now: Glitché's preset named **blocks**
-is unrelated to gigglebitch's **blocks** (the DSL feature, §9).
+is unrelated to gigglebitch's **subs** (the DSL feature, §9).
 never use the bare word "blocks" for the Glitché preset in code
 or docs without qualifying which one.
 
@@ -736,11 +736,11 @@ new effects land in the Rust core, not in Python. the parity
 map is the backlog for that: easy ones in the first build,
 hard ones designed separately, unknown ones blocked on oz.
 
-## 9. blocks in the Rust core
+## 9. subs in the Rust core
 
-blocks are built. oz approved the blocks + aliases spec and
+subs are built. oz approved the subs + aliases spec and
 build Dec 5, 2026 01:13 CST; the spec
-(`specs/blocks-aliases-design.md`) landed, and the Python
+(`specs/subs-args-design.md`) landed, and the Python
 implementation is live (Dec 5, 2026) — the re-check this section
 asked for is done, and the findings are below. what follows is
 the settled design as recorded in MEMORY.md (Dec 4–5, 2026),
@@ -748,44 +748,44 @@ which the Rust port must implement.
 
 ### the semantics to port
 
-- a block is a named, parametrized group of filters. a preset
-  can be a block of blocks/layers/etc. blocks nest and are
+- a sub is a named, parametrized group of filters. a preset
+  can be a sub of subs/layers/etc. subs nest and are
   recursive.
-- a block renders against a **snapshot of the canvas as it was
-  before the block started**. inner lines render serially in
+- a sub renders against a **snapshot of the canvas as it was
+  before the sub started**. inner lines render serially in
   definition order, each with its own blend enforced. then the
   group result blends back into the original snapshot with the
-  block's blend.
+  sub's blend.
 - an inner line can be anything the parser recognizes as a
   valid filter line — an effect name, an alias, a full layer
-  line, even a reference to another block.
+  line, even a reference to another sub.
 - a line with no fade is default normal at full strength.
-- **sealed-room (oz, Dec 5, 2026 01:04 CST): a block is sealed
+- **sealed-room (oz, Dec 5, 2026 01:04 CST): a sub is sealed
   — inner layers only ever see the previous layer's output,
-  never the block's base.** future exploration (noted, not
-  built): allow effects inside a block to reference the
-  block's base, e.g. feedback ghosting against the pre-block
+  never the sub's base.** future exploration (noted, not
+  built): allow effects inside a sub to reference the
+  sub's base, e.g. feedback ghosting against the pre-sub
   image. the Rust core must not implement that exploration —
   but the snapshot stack (§9.1) is the structure that would
   support it later, so do not design it away.
 - first use case (oz, Dec 5, 2026 00:32 CST): **cel shading —
   edge detection + color inversion + gaussian blur, layered
-  with a blend.** this is the acceptance example for blocks
-  in the Rust core: a block containing `edges` + `invert` +
-  gaussian `blur` with a blend must render as a block.
+  with a blend.** this is the acceptance example for subs
+  in the Rust core: a sub containing `edges` + `invert` +
+  gaussian `blur` with a blend must render as a sub.
 
 ### 9.1 the snapshot stack
 
-the Rust core implements blocks with the snapshot stack from
+the Rust core implements subs with the snapshot stack from
 §3.2, driven by two pseudo-ops in the flat step list the
 Python compiler emits:
 
-- `block_push` — clone the current accumulator onto the
+- `sub_push` — clone the current accumulator onto the
   snapshot stack (one f32 frame, 29.5 MB at 1920×1280). the
-  cost of a block is one snapshot per open block; nesting
+  cost of a sub is one snapshot per open sub; nesting
   depth is the bound, and in practice that is 1–3.
-- `block_pop { blend, opacity }` — pop the base, blend the
-  accumulated group result into it with the block's blend
+- `sub_pop { blend, opacity }` — pop the base, blend the
+  accumulated group result into it with the sub's blend
   and opacity, and make that the new accumulator. the popped
   base is dropped — the memory is freed, not leaked into the
   next layer.
@@ -794,62 +794,63 @@ the Python compiler owns the grammar and the expansion:
 aliases expand to layer lines before compilation (the Rust
 core never sees an alias — it sees resolved effect steps),
 `use` references expand the same way, and the compiler emits
-`block_push` / `block_pop` around a block's inner steps. the
+`sub_push` / `sub_pop` around a sub's inner steps. the
 Rust core's job is only the stack discipline: push on entry,
 pop-and-blend on exit, and never let a snapshot outlive its
-block.
+sub.
 
-### 9.2 history inside a block
+### 9.2 history inside a sub
 
 history is the serial history of the **current scope**. the
 lazy-history snapshot (§0, §3) is taken from the accumulator
-before each step, whether or not that step is inside a block.
-the sealed-room rule means the block base is **never** pushed
-onto history — `feedback` inside a block reads the previous
-layer's output *within* the block, never the pre-block image.
-if the future-exploration note (effects referencing the block
+before each step, whether or not that step is inside a sub.
+the sealed-room rule means the sub base is **never** pushed
+onto history — `feedback` inside a sub reads the previous
+layer's output *within* the sub, never the pre-sub image.
+if the future-exploration note (effects referencing the sub
 base) is ever built, it arrives as a new, explicit mechanism —
 not by widening history.
 
 ### 9.3 what the re-check found (Dec 5, 2026)
 
 the spec landed and the Python implementation is live, so the
-grammar, the alias placeholder rules (`?` / `_`), and the
-expansion order are settled — they are the blocks spec's job,
-and this doc defers to it. the findings:
+grammar, the alias placeholder rules (`?`, alias-only) and the
+sub argument rules (declared args, `$` references, `!`
+required), and the expansion order are settled — they are the
+subs spec's job, and this doc defers to it. the findings:
 
 - **aliases expand before the snapshot push.** the Python
   compiler resolves an alias to a concrete effect layer at
   expansion time, so the Rust core never sees an alias — it
   sees resolved effect steps. the step-list shape in §2 stands.
 - **the pseudo-op names are `enter` / `exit` in Python, not
-  `block_push` / `block_pop`.** same shape, different names:
+  `sub_push` / `sub_pop`.** same shape, different names:
   `("enter",)` pushes the snapshot, `("exit", blend_name,
   opacity)` pops the base and blends the group result back
   with the reference line's blend. the Rust core may keep
-  `block_push` / `block_pop` as its own names — the mapping is
+  `sub_push` / `sub_pop` as its own names — the mapping is
   one-to-one — but the Python op names are `enter` / `exit`.
-- **history records the post-block-exit state.** the Python
+- **history records the post-sub-exit state.** the Python
   pipeline records the accumulator after every effect step
-  **and** after every block exit, so `feedback` after a block
-  ghosts against the block's output, not the pre-block state.
-  §9.2's rule still holds inside a block (the base is never
-  pushed onto history; feedback inside a block reads the
-  previous layer's output within the block). the Rust core must
-  record the post-block-exit state the same way, or feedback
-  after a block will diverge from Python.
+  **and** after every sub exit, so `feedback` after a sub
+  ghosts against the sub's output, not the pre-sub state.
+  §9.2's rule still holds inside a sub (the base is never
+  pushed onto history; feedback inside a sub reads the
+  previous layer's output within the sub). the Rust core must
+  record the post-sub-exit state the same way, or feedback
+  after a sub will diverge from Python.
 - **the acceptance example renders in Python** (cel shading:
   `edges` + `invert` + gaussian `blur`, exit blend
   `soft_light 60%`, byte-identical on repeat at 1200px and
   full res). the Rust port's acceptance is the same stack
-  rendering as a block — behavioural, not hash-equal, under
+  rendering as a sub — behavioural, not hash-equal, under
   the no-compat rule.
-- **a block with a blend exit is not the flat stack with that
+- **a sub with a blend exit is not the flat stack with that
   blend on the last layer.** the exit blends over the
-  pre-block snapshot (the original); the flat fade blends over
+  pre-sub snapshot (the original); the flat fade blends over
   the running accumulator. the difference is the point of a
-  block, and the Rust port must preserve it — do not
-  "simplify" a block into a flat stack.
+  sub, and the Rust port must preserve it — do not
+  "simplify" a sub into a flat stack.
 
 ## 10. open questions
 
@@ -885,8 +886,8 @@ and this doc defers to it. the findings:
 - **the `~` prefix on some model ids** (from the harness
   accounting design) — unrelated to this crate, listed here
   only so it is not mistaken for an engine question. ignore.
-- **blocks spec dependency.** `specs/blocks-aliases-design.md`
-  had not landed when this doc was written (§9.3). the block
+- **subs spec dependency.** `specs/subs-args-design.md`
+  has now landed (superseding the blocks spec, §9.3). the sub
   port must re-check §9 against it.
 - **canny edge detection.** a later multi-stage step
   (gaussian → gradients → non-maximum suppression → double
