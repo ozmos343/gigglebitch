@@ -177,6 +177,13 @@ decided while answering §8 (Dec 5, 2026 21:47 CST):
 - **no cap on definitions per file.** define 500, use one;
   the bounds are on use (depth 3, cycle detection, 20-layer
   cap after expansion).
+- **alias wrapping alias: no.** an alias wraps one real effect.
+- **`use` stays layer-only.** no subs/aliases through `use`;
+  the bare-name form is enough.
+- **history stays global.** it is the less memory-intensive
+  option — one history list, at most 2 frames; scoping it
+  would hold a saved history per open sub.
+- **`block` removal, no deprecation.** nobody used blocks.
 
 ## 1. the grammar
 
@@ -543,6 +550,10 @@ serialise back as the definition text. the existing
    inside a sub reads history exactly as outside one — its
    history may include states from before the sub started.
    that is existing behaviour, not a sub concern.
+   **DECIDED (oz, Dec 5, 2026 21:51 CST): global history stays
+   because it is the less memory-intensive option** — one list,
+   at most 2 frames, against a save/restore stack holding up
+   to 2 saved frames per open sub (§8.8).
 
 ### 2.3 determinism (RNG)
 
@@ -1000,7 +1011,10 @@ subs section pointing here instead of a blocks section.
    here. the old blocks spec stays in git history only — no
    doc points at it after this step.
 
-## 8. open questions
+## 8. questions — all decided (Dec 5, 2026 21:51 CST)
+
+every question in this section is now answered; the section
+stands as the decision record.
 
 1. **paren-form sub calls — DECIDED (oz, Dec 5, 2026 21:47
    CST).** `celshade(edge: 30%)` is the ideal / expected call
@@ -1028,23 +1042,26 @@ subs section pointing here instead of a blocks section.
    work. the bounds on use (depth 3, cycle detection,
    20-layer cap after expansion) are what constrain a chain
    (§1.1).
-6. **alias wrapping alias** — decided no (§3.1). is there a
-   case for an alias of an alias, or does that just hide the
-   effect?
-7. **should `use` accept subs/aliases too?** — decided no,
-   `use` stays layer-only (§1.5). is the bare-name form enough,
-   or is the `use` uniformity worth the ambiguity it would
-   introduce?
-8. **sub-local history** — history today is global across the
-   pipeline (§2.2.8). should entering a sub reset or scope
-   history (so `feedback` inside a sub can only see states
-   from inside the sub), or is the global history the right
-   behaviour? no opinion in this spec — the feedback fix lands
-   separately and history semantics are its question, not
-   subs'.
-9. **`block` removal vs deprecation** — decided removal with
-   a pointer error (§1.1, §7). is a deprecation period wanted
-   instead, given the blocks design went live Dec 5, 2026?
+6. **alias wrapping alias — DECIDED no (oz, Dec 5, 2026 21:51
+   CST).** an alias wraps one real effect, not another alias
+   (§3.1 stands).
+7. **should `use` accept subs/aliases too? — DECIDED no (oz,
+   Dec 5, 2026 21:51 CST).** `use` stays layer-only (§1.5
+   stands); the bare-name form is enough.
+8. **sub-local history — DECIDED (oz, Dec 5, 2026 21:51 CST):
+   whichever is less memory intensive — that is global
+   history, the status quo.** one history list, at most 2
+   frames, shared across the whole preset (§2.2.8). scoping
+   history per sub would mean saving the outer history at
+   every sub entry and restoring it at exit — up to 2 saved
+   frames per open sub on top of the sub's own live history —
+   so global is cheaper by up to 3× at depth 3, and simpler
+   (no save/restore stack). `feedback` inside a sub keeps
+   reading history exactly as outside one.
+9. **`block` removal vs deprecation — DECIDED removal (oz,
+   Dec 5, 2026 21:51 CST).** no deprecation period: nobody
+   used blocks — the 77 shipped presets use none, and the
+   design went live today (§1.1 stands).
 
 ## appendix — error catalogue
 
