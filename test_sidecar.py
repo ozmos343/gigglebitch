@@ -145,6 +145,23 @@ def main():
         print("  (from rust/gigglebitch-core)")
         raise SystemExit(1)
 
+    # ---- session guard units (no server needed) ----
+    import server as _srv
+    s1 = _srv._session_claim("guard-test")
+    check("session guard: first claim is current",
+          _srv._session_is_current("guard-test", s1))
+    s2 = _srv._session_claim("guard-test")
+    check("session guard: older claim goes stale on a newer claim",
+          not _srv._session_is_current("guard-test", s1)
+          and _srv._session_is_current("guard-test", s2))
+    check("session guard: untokened is always current",
+          _srv._session_is_current(None, None)
+          and _srv._session_is_current(None, _srv._session_claim(None)))
+    check("session guard: sessions are independent",
+          _srv._session_is_current("guard-test", s2)
+          and _srv._session_claim("guard-other") is not None
+          and _srv._session_is_current("guard-test", s2))
+
     # ---- sidecar up, hashes match in-process rust ----
     proc = _start_sidecar()
     try:
@@ -437,11 +454,35 @@ def main():
               str(_health()))
         # two same-token renders: the first is abandoned (499),
         # the second completes. the counter moves by exactly one.
+        # the body is pre-built so the thread posts immediately:
+        # building it inside the thread let the main thread's
+        # second post overtake the first on a loaded box (the
+        # first run flaked exactly that way — A completed 200
+        # and B answered 499).
+        _body_s, _ctype_s = _mp_sidecar_render(CEL, 1200, 800)
+
+        def _post_built(session, results, key):
+            try:
+                results[key] = httpx.post(
+                    SIDECAR_URL + "/render", content=_body_s,
+                    headers={"Content-Type": _ctype_s,
+                             **({"X-Giggle-Session": session}
+                                if session is not None else {})},
+                    timeout=30, trust_env=False)
+            except Exception as e:  # noqa: BLE001 — thread errors are data
+                results[key] = e
+
         h0 = _health()
         res = {}
-        t_a = _post_thread(res, "a", CEL, "test-session-1")
+        t_a = threading.Thread(target=_post_built,
+                               args=("test-session-1", res, "a"), daemon=True)
+        t_a.start()
         time.sleep(0.1)
-        r_b = _post_session(CEL, "test-session-1")
+        r_b = httpx.post(
+            SIDECAR_URL + "/render", content=_body_s,
+            headers={"Content-Type": _ctype_s,
+                     "X-Giggle-Session": "test-session-1"},
+            timeout=30, trust_env=False)
         t_a.join(timeout=30)
         r_a = res["a"]
         h1 = _health()
@@ -462,28 +503,43 @@ def main():
         # C (same token) arrives while B is still queued — B is
         # dropped without starting and C takes its place. B may
         # instead be taken by the worker and cancelled in flight
-        # if A aborts fast; either way B answers 499, C 200, and
-        # the counter moves by exactly two (A + B).
+        # if A aborts fast, and B/C may arrive at the sidecar in
+        # either order (B posts from a thread); the invariant
+        # holds in every case — A is abandoned, exactly one of
+        # B/C completes, the other is abandoned, and the counter
+        # moves by exactly two (A + the abandoned one). the
+        # bodies are pre-built (same shared body as above) so the
+        # threads post immediately.
         h0 = _health()
         res = {}
-        t_a = _post_thread(res, "a", CEL, "test-session-2")
+        t_a = threading.Thread(target=_post_built,
+                               args=("test-session-2", res, "a"), daemon=True)
+        t_a.start()
         time.sleep(0.1)
-        t_b = _post_thread(res, "b", CEL, "test-session-2")
-        time.sleep(0.05)
-        r_c = _post_session(CEL, "test-session-2")
+        t_b = threading.Thread(target=_post_built,
+                               args=("test-session-2", res, "b"), daemon=True)
+        t_b.start()
+        time.sleep(0.15)
+        r_c = httpx.post(
+            SIDECAR_URL + "/render", content=_body_s,
+            headers={"Content-Type": _ctype_s,
+                     "X-Giggle-Session": "test-session-2"},
+            timeout=30, trust_env=False)
         t_a.join(timeout=30)
         t_b.join(timeout=30)
         r_a, r_b = res["a"], res["b"]
         h1 = _health()
-        check("queued replacement: C completes 200",
-              r_c.status_code == 200, f"{r_c.status_code} {r_c.text[:120]}")
+        codes = {getattr(r_a, "status_code", None),
+                 getattr(r_b, "status_code", None), r_c.status_code}
         check("queued replacement: A answers 499",
               getattr(r_a, "status_code", None) == 499,
               f"{getattr(r_a, 'status_code', r_a)}")
-        check("queued replacement: B answers 499 (dropped)",
-              getattr(r_b, "status_code", None) == 499,
-              f"{getattr(r_b, 'status_code', r_b)}")
-        check("renders_cancelled +2 (A in flight + B queued)",
+        check("queued replacement: exactly one of B/C completes, "
+              "the other answers 499",
+              codes == {200, 499},
+              f"A {getattr(r_a, 'status_code', r_a)} "
+              f"B {getattr(r_b, 'status_code', r_b)} C {r_c.status_code}")
+        check("renders_cancelled +2 (A + the abandoned one)",
               h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 2,
               f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
 
@@ -685,6 +741,55 @@ def main():
                                      f"{'== /render' if pngs and pngs[0][1] == ref_png else '!= /render'}")
                 check("api /preview/stream 9 jpeg frames + final png == /render",
                       stream_ok, stream_detail)
+
+                # session token through the api: two overlapping
+                # /render calls with the same session header — the
+                # first is superseded (499), the second completes,
+                # and the sidecar's cancelled counter moves by
+                # exactly one, which proves the header reached the
+                # sidecar (the api-side guard alone would stop A
+                # before the sidecar only if A were still
+                # validating; the 500ms delay puts A in the sidecar
+                # main render first).
+                def _api_render(session, results, key):
+                    try:
+                        results[key] = httpx.post(
+                            API_BASE + "/render",
+                            files={"image": ("tower.png", buf.getvalue(), "image/png")},
+                            data={"dsl": CEL, "seed": "343"}, timeout=60,
+                            headers={"X-Giggle-Session": session} if session else {},
+                            trust_env=False)
+                    except Exception as e:  # noqa: BLE001 — thread errors are data
+                        results[key] = e
+
+                h0 = httpx.get(SIDECAR_URL + "/health", timeout=5,
+                               trust_env=False).json()
+                res = {}
+                t_a = threading.Thread(
+                    target=_api_render, args=("api-test-session", res, "a"),
+                    daemon=True)
+                t_a.start()
+                time.sleep(0.5)
+                r_b = httpx.post(
+                    API_BASE + "/render",
+                    files={"image": ("tower.png", buf.getvalue(), "image/png")},
+                    data={"dsl": CEL, "seed": "343"}, timeout=60,
+                    headers={"X-Giggle-Session": "api-test-session"},
+                    trust_env=False)
+                t_a.join(timeout=60)
+                r_a = res["a"]
+                h1 = httpx.get(SIDECAR_URL + "/health", timeout=5,
+                               trust_env=False).json()
+                check("api same-session: second /render completes 200",
+                      r_b.status_code == 200,
+                      f"{r_b.status_code} {r_b.text[:120]}")
+                check("api same-session: first /render answers 499",
+                      getattr(r_a, "status_code", None) == 499,
+                      f"{getattr(r_a, 'status_code', r_a)} "
+                      f"{getattr(r_a, 'text', '')[:120]}")
+                check("api same-session: sidecar renders_cancelled +1",
+                      h1.get("renders_cancelled", 0) - h0.get("renders_cancelled", 0) == 1,
+                      f"{h0.get('renders_cancelled')} -> {h1.get('renders_cancelled')}")
             finally:
                 api.terminate()
                 api.wait(timeout=10)
