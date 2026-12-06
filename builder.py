@@ -27,6 +27,14 @@ so the fallback order matters and is not cosmetic.
 the model's knowledge is primitives.json — what each primitive
 is, what it does, and the options you can pass it. no training,
 no fine-tuning: the registry is the system prompt.
+
+the model also gets tools (BUILDER_TOOLS, run inside run_turn):
+dsl_help looks up one effect or syntax topic, validate_dsl checks
+a draft against the real validator mid-turn, and get_preset /
+list_presets fetch shipped presets as worked examples. a model
+that never calls a tool costs exactly one call, same as before;
+a harness that rejects the tools param is probed once, then the
+turn falls back to the plain flow with no behaviour change.
 """
 
 import hashlib
@@ -69,6 +77,24 @@ def load_registry() -> dict:
     return json.loads(REGISTRY_PATH.read_text(encoding="utf-8"))
 
 
+def _effect_params_text(fx: dict) -> str:
+    """one effect's parameters, compact: name (default, range,
+    values, % note) — description. shared by the system prompt and
+    the dsl_help tool, so the two cannot drift."""
+    params = []
+    for p in fx["params"]:
+        desc = f"{p['name']} (default {p.get('default')}"
+        if p.get("range"):
+            desc += f", {p['range']}"
+        if p.get("values"):
+            desc += f", one of {', '.join(p['values'])}"
+        if p.get("percent"):
+            desc += ", accepts % (60% = 0.6, checked against the range)"
+        desc += f") — {p['description']}"
+        params.append(desc)
+    return "; ".join(params)
+
+
 def registry_prompt_text(registry: dict | None = None) -> str:
     """compact registry text for the model system prompt."""
     reg = registry or load_registry()
@@ -82,18 +108,7 @@ def registry_prompt_text(registry: dict | None = None) -> str:
     lines.append("")
     lines.append("EFFECTS (name: what it does; parameters with defaults and ranges):")
     for fx in reg["effects"]:
-        params = []
-        for p in fx["params"]:
-            desc = f"{p['name']} (default {p.get('default')}"
-            if p.get("range"):
-                desc += f", {p['range']}"
-            if p.get("values"):
-                desc += f", one of {', '.join(p['values'])}"
-            if p.get("percent"):
-                desc += ", accepts % (60% = 0.6, checked against the range)"
-            desc += f") — {p['description']}"
-            params.append(desc)
-        lines.append(f"- {fx['name']}: {fx['description']} Params: " + "; ".join(params))
+        lines.append(f"- {fx['name']}: {fx['description']} Params: " + _effect_params_text(fx))
     lines.append("")
     lines.append("KEYWORDS (syntax words, with their meaning):")
     for kw in reg.get("keywords", []):
@@ -133,6 +148,191 @@ def registry_prompt_text(registry: dict | None = None) -> str:
         "full updated DSL in one code block, no other text, no explanation."
     )
     return "\n".join(lines)
+
+
+# ---------- builder tools ----------
+# function tools for the model, executed locally in-process: the
+# builder runs inside the api, so the registry, the cheat sheet,
+# the validator and the shipped presets are already here — no http
+# round-trip to the api itself. results are kept small on purpose
+# (one effect entry, one preset, one verdict), and the loop below
+# caps the rounds, so a chatty model cannot burn the turn.
+
+MAX_TOOL_ROUNDS = 3
+
+TOOLS_HINT = (
+    "\n\nTOOLS — use them instead of guessing when you are unsure: "
+    "dsl_help(topic) looks up one effect's exact parameters or a syntax topic "
+    "(sub, parens, blend, alias, use preset); validate_dsl(dsl) checks a draft "
+    "with the real validator before you answer; get_preset(name) / list_presets() "
+    "fetch shipped presets as worked examples. call a tool, read the result, "
+    "then reply with the full updated DSL in one code block."
+)
+
+BUILDER_TOOLS = [
+    {"type": "function", "function": {
+        "name": "dsl_help",
+        "description": "Look up DSL help: one effect's exact parameters (defaults, ranges, allowed values), a blend or keyword meaning, or the cheat-sheet section for a syntax topic. Use it instead of guessing when you are unsure about an effect, a parameter, or a syntax form.",
+        "parameters": {"type": "object",
+                       "properties": {"topic": {"type": "string",
+                                                "description": "effect name (e.g. scanline), blend/keyword (e.g. sub, parens, blend), or a topic (e.g. alias, use preset)"}},
+                       "required": ["topic"]}}},
+    {"type": "function", "function": {
+        "name": "validate_dsl",
+        "description": "Check a DSL draft with the real engine validator before answering. Returns valid with the layer count, or the exact validation errors.",
+        "parameters": {"type": "object",
+                       "properties": {"dsl": {"type": "string",
+                                              "description": "the full DSL draft to check"}},
+                       "required": ["dsl"]}}},
+    {"type": "function", "function": {
+        "name": "get_preset",
+        "description": "Fetch one shipped preset's DSL text as a worked example.",
+        "parameters": {"type": "object",
+                       "properties": {"name": {"type": "string",
+                                              "description": "preset name, e.g. vhs_ghost"}},
+                       "required": ["name"]}}},
+    {"type": "function", "function": {
+        "name": "list_presets",
+        "description": "List the shipped preset names (worked examples you can fetch with get_preset).",
+        "parameters": {"type": "object", "properties": {}, "required": []}}},
+]
+
+CHEAT_SHEET_PATH = BASE_DIR / "DSL-CHEAT-SHEET.md"
+
+
+def _cheat_sheet_text() -> str:
+    """the served cheat sheet as text (a small static file, read on demand)."""
+    try:
+        text = CHEAT_SHEET_PATH.read_text(encoding="utf-8")
+    except Exception:
+        return ""
+    return text
+
+
+def _shipped_preset_files():
+    """shipped .glitch files — same sources as store.seed_globals:
+    the installed engine package, else the repo data/presets/."""
+    try:
+        import importlib.resources as _res
+        pkg_dir = _res.files("gigglebitch") / "shipped_presets"
+        if pkg_dir.is_dir():
+            return sorted(pkg_dir.glob("*.glitch"))
+    except Exception:
+        pass
+    preset_dir = BASE_DIR / "data" / "presets"
+    if preset_dir.exists():
+        return sorted(preset_dir.glob("*.glitch"))
+    return []
+
+
+def shipped_preset_names() -> list[str]:
+    """shipped preset names: the 8 builtins + the shipped .glitch files."""
+    names = set()
+    try:
+        from gigglebitch.presets import PRESETS
+        names.update(PRESETS)
+    except Exception:
+        pass
+    for f in _shipped_preset_files():
+        names.add(f.name[: -len(".glitch")])
+    return sorted(names)
+
+
+def shipped_preset_dsl(name: str) -> str | None:
+    """one shipped preset's dsl text, or None when there is no such preset."""
+    name = (name or "").strip().lower()
+    if not name:
+        return None
+    try:
+        from gigglebitch.presets import PRESETS
+        if name in PRESETS:
+            return PRESETS[name].strip() + "\n"
+    except Exception:
+        pass
+    for f in _shipped_preset_files():
+        if f.name[: -len(".glitch")] == name:
+            return f.read_text(encoding="utf-8")
+    return None
+
+
+def tool_dsl_help(topic: str, registry: dict | None = None) -> str:
+    """one help lookup: an effect's registry entry, a blend/keyword
+    meaning, or the cheat-sheet section for a topic. small by design:
+    one entry, never the whole registry."""
+    reg = registry or load_registry()
+    t = (topic or "").strip().lower()
+    if not t:
+        return ("no topic given — give an effect name (e.g. scanline), a keyword "
+                "(e.g. sub, parens, blend), or a topic (e.g. alias, use preset).")
+    for fx in reg["effects"]:
+        if fx["name"] == t:
+            return f"{fx['name']}: {fx['description']} Params: " + _effect_params_text(fx)
+    for b in reg["blends"]:
+        if b["name"] == t:
+            return f"blend {b['name']}: {b['description']}"
+    for kw in reg.get("keywords", []):
+        if kw["name"] == t:
+            return f"{kw['name']}: {kw['description']} e.g. {kw['usage']}"
+    text = _cheat_sheet_text()
+    if text:
+        sections = text.split("\n## ")
+        for sec in sections[1:]:
+            heading = sec.split("\n", 1)[0].strip().lower()
+            if t in heading:
+                return ("## " + sec)[:3000]
+        for sec in sections[1:]:
+            if t in sec.lower():
+                return ("## " + sec)[:3000]
+    return (f"no help found for {topic!r} — try an effect name, a keyword "
+            f"(sub, alias, parens, blend, use, as, mode), or list_presets for examples.")
+
+
+def tool_validate_dsl(dsl: str, validate) -> str:
+    """a draft through the real validator: the verdict, not a guess."""
+    try:
+        _, layers = validate(dsl, 343)
+        return f"valid: {len(layers)} layer(s)."
+    except ValueError as e:
+        return f"invalid: {e}"
+    except Exception as e:
+        return f"validation error: {e}"
+
+
+def tool_list_presets() -> str:
+    names = shipped_preset_names()
+    if not names:
+        return "no shipped presets found."
+    return "shipped presets:\n" + ", ".join(names)
+
+
+def tool_get_preset(name: str) -> str:
+    dsl = shipped_preset_dsl(name)
+    if dsl is None:
+        return (f"no shipped preset named {(name or '').strip()!r} — "
+                "use list_presets to see the names.")
+    return f"preset {(name or '').strip().lower()}:\n{dsl}"
+
+
+def execute_tool(name: str, args: dict | None, validate, registry: dict | None = None) -> str:
+    """run one model tool call locally. never raises: a bad call or a
+    failing lookup comes back as an error result the model can read,
+    and the turn carries on."""
+    try:
+        args = args or {}
+        if not isinstance(args, dict):
+            return f"tool {name}: arguments must be an object, got {type(args).__name__}."
+        if name == "dsl_help":
+            return tool_dsl_help(str(args.get("topic", "")), registry=registry)
+        if name == "validate_dsl":
+            return tool_validate_dsl(str(args.get("dsl", "")), validate)
+        if name == "get_preset":
+            return tool_get_preset(str(args.get("name", "")))
+        if name == "list_presets":
+            return tool_list_presets()
+        return (f"unknown tool {name!r} — available: dsl_help, validate_dsl, "
+                "get_preset, list_presets.")
+    except Exception as e:
+        return f"tool {name} failed: {e}"
 
 
 # ---------- harness ----------
@@ -191,8 +391,12 @@ def pick_models_by_cost(url: str | None = None) -> list[str]:
     return free + [mid for _, mid in paid]
 
 
-def harness_chat(model: str, messages: list[dict], url: str | None = None) -> str:
-    """one chat completion; returns the assistant text. raises on failure."""
+def harness_chat_message(model: str, messages: list[dict], url: str | None = None,
+                         tools: list[dict] | None = None) -> tuple[str, list[dict]]:
+    """one chat completion; returns (assistant text, tool_calls). the
+    calls are the raw openai-style call dicts, [] when the model made
+    none or no tools were sent. raises on failure, including a 400
+    when the harness will not accept a tools param."""
     base = (url or harness_url()).rstrip("/")
     body = {
         "model": model,
@@ -200,6 +404,8 @@ def harness_chat(model: str, messages: list[dict], url: str | None = None) -> st
         "temperature": 0.3,
         "max_tokens": 600,
     }
+    if tools:
+        body["tools"] = tools
     with httpx.Client(timeout=HARNESS_TIMEOUT_S, trust_env=False) as client:
         r = client.post(f"{base}/v1/chat/completions", json=body)
         r.raise_for_status()
@@ -207,7 +413,15 @@ def harness_chat(model: str, messages: list[dict], url: str | None = None) -> st
     choices = data.get("choices") or []
     if not choices:
         raise ValueError("harness returned no choices")
-    return choices[0].get("message", {}).get("content", "") or ""
+    message = choices[0].get("message", {}) or {}
+    return message.get("content", "") or "", message.get("tool_calls") or []
+
+
+def harness_chat(model: str, messages: list[dict], url: str | None = None,
+                 tools: list[dict] | None = None) -> str:
+    """one chat completion; returns the assistant text. raises on failure."""
+    content, _ = harness_chat_message(model, messages, url=url, tools=tools)
+    return content
 
 
 def extract_dsl(text: str) -> str:
@@ -358,11 +572,68 @@ def build_turn_messages(session: dict, user_message: str, registry_text: str) ->
     ]
 
 
+class _ToolsRejected(Exception):
+    """the harness refused the tools param — fall back to plain calls."""
+
+
+def _tool_loop(model: str, messages: list[dict], validate, tools_used: list) -> tuple[str, bool]:
+    """up to MAX_TOOL_ROUNDS tool rounds, then the model's dsl reply.
+    returns (reply text, tools still ok). raises _ToolsRejected when
+    the harness refuses the tools param outright (400)."""
+    msgs = list(messages)
+    for _ in range(MAX_TOOL_ROUNDS):
+        try:
+            content, calls = harness_chat_message(model, msgs, tools=BUILDER_TOOLS)
+        except httpx.HTTPStatusError as e:
+            if e.response is not None and e.response.status_code == 400:
+                raise _ToolsRejected(str(e)) from e
+            raise
+        if not calls:
+            return content, True
+        msgs.append({"role": "assistant", "content": content or "", "tool_calls": calls})
+        for call in calls:
+            fn = (call or {}).get("function", {}) or {}
+            call_id = call.get("id", "")
+            try:
+                args = json.loads(fn.get("arguments", "") or "{}")
+            except Exception:
+                args = None
+            if args is None:
+                result = f"tool {fn.get('name', '?')}: arguments were not valid JSON."
+            else:
+                result = execute_tool(fn.get("name", ""), args, validate)
+            tools_used.append(fn.get("name", ""))
+            msgs.append({"role": "tool", "tool_call_id": call_id, "content": result})
+    # rounds exhausted with no plain reply yet: one final plain call so
+    # the attempt still ends in dsl, not in a dangling tool call.
+    return harness_chat(model, msgs), True
+
+
+def _model_dsl_reply(model: str, messages: list[dict], validate,
+                     tools_ok: bool = True) -> tuple[str, list, bool]:
+    """one model attempt: a short tool loop, then the reply text.
+    returns (reply, tools_used, tools_ok). a model that never calls a
+    tool costs exactly one call, same as before. when the harness
+    rejects the tools param, tools_ok comes back False and the attempt
+    falls back to a plain call — the caller keeps that flag, so a
+    harness without tool support is probed once per turn, not once
+    per model."""
+    tools_used: list = []
+    if tools_ok:
+        tool_msgs = [dict(messages[0], content=messages[0]["content"] + TOOLS_HINT)] + list(messages[1:])
+        try:
+            reply, _ = _tool_loop(model, tool_msgs, validate, tools_used)
+            return reply, tools_used, True
+        except _ToolsRejected:
+            tools_ok = False
+    return harness_chat(model, messages), tools_used, tools_ok
+
+
 def run_turn(session: dict, user_message: str, validate, registry_text: str | None = None,
-             models: list[str] | None = None) -> tuple[dict, str]:
+             models: list[str] | None = None) -> tuple[dict, str, list]:
     """run one builder turn. validate is compile_dsl-style: validate(dsl, seed)
-    -> (pipeline, layers) or raises ValueError. returns (updated session, model used).
-    raises ValueError if no model produced a valid dsl."""
+    -> (pipeline, layers) or raises ValueError. returns (updated session,
+    model used, tools_used). raises ValueError if no model produced a valid dsl."""
     if session.get("status") != "open":
         raise ValueError("this builder session is closed")
     if session.get("turns", 0) >= MAX_TURNS:
@@ -393,9 +664,10 @@ def run_turn(session: dict, user_message: str, validate, registry_text: str | No
 
     messages = build_turn_messages(session, message, reg_text)
     last_error = ""
+    tools_ok = True
     for model in models:
         try:
-            reply = harness_chat(model, messages)
+            reply, tools_used, tools_ok = _model_dsl_reply(model, messages, validate, tools_ok)
         except Exception as e:
             last_error = f"{model}: {e}"
             continue  # model down / 502 — fall through to the next $0 model
@@ -432,5 +704,5 @@ def run_turn(session: dict, user_message: str, validate, registry_text: str | No
         session["turns"] = session.get("turns", 0) + 1
         session["updated_at"] = now_iso()
         _update_session(session)
-        return session, model
+        return session, model, tools_used
     raise ValueError(f"no model produced a valid dsl — last error: {last_error}")
