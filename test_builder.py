@@ -122,6 +122,11 @@ class StubHarness(BaseHTTPRequestHandler):
                                                      "arguments": '{"topic": "scanline"}'}}]}}],
                         "model": model, "usage": {"total_tokens": 10}})
             return
+        elif "sub-time" in user_text:
+            # the dec 6 turn-400 reply, verbatim: a sub with its closing
+            # brace on its own line — the old extract_dsl dropped it
+            content = ('```\nsub celshade(edge: 0.3) {\nlayer edges mode sobel threshold $edge\n'
+                       'layer invert\nlayer blur mode gaussian radius 8\n}\ncelshade blend soft_light 60%\n```')
         elif "was rejected" in user_text:
             content = '```\nlayer channel_shift amount 0.02 fade screen 0.8\nlayer scanline bands 10 fade normal\n```'
         elif "Current DSL:\n(empty" in user_text or "(empty" in user_text:
@@ -250,6 +255,9 @@ def main():
     check("tools: unknown tool + bad args are results, not raises",
           "unknown tool" in _b.execute_tool("nope", {}, _stub_validate)
           and "must be an object" in _b.execute_tool("dsl_help", ["x"], _stub_validate), "")
+    check("extract_dsl keeps a sub's closing brace (turn-400 regression)",
+          _b.extract_dsl("```\nsub celshade(edge: 0.3) {\nlayer invert\n}\ncelshade blend soft_light 60%\n```")
+          == "sub celshade(edge: 0.3) {\nlayer invert\n}\ncelshade blend soft_light 60%\n", "")
 
     # bot command tree has /preset build (import only, no token, no login)
     env = dict(os.environ, DISCORD_TOKEN="x", GIGGLE_API_URL=BASE)
@@ -389,6 +397,13 @@ def _run():
         check("tools: plain turn (no tool calls) reports no tools used",
               r.status_code == 200 and r.json().get("tools_used") == []
               and "jpeg_corrupt" in r.json().get("dsl", ""),
+              r.text[:300])
+        r = c.post(f"/builder/sessions/{tool_sid}/turn",
+                   json={"user_id": USER, "message": "sub-time: add a cel-shading group to this preset"},
+                   headers=headers)
+        check("turn with a sub in the model reply keeps the closing brace",
+              r.status_code == 200 and "sub celshade" in r.json().get("dsl", "")
+              and "\n}\n" in r.json().get("dsl", ""),
               r.text[:300])
         c.post(f"/builder/sessions/{tool_sid}/close", json={"user_id": USER}, headers=headers)
 
