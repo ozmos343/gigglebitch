@@ -451,8 +451,12 @@ def extract_dsl(text: str) -> str:
         line = line.strip()
         if not line or line.startswith("#"):
             continue
-        # drop any prose lines that are not dsl (no effect name at the start)
-        if not re.match(r"^[a-z_]+(\s|$)", line):
+        # drop any prose lines that are not dsl (no effect name at the start).
+        # a closing brace is a line of its own in a sub — keep it: the old
+        # filter dropped it, so every model reply defining a sub came back
+        # as "sub celshade is missing its closing }" and the turn 400'd
+        # (live 2026-12-06, session bld-caac034a).
+        if not re.match(r"^[a-z_]+(\s|$)", line) and line != "}":
             continue
         lines.append(line)
     return "\n".join(lines) + ("\n" if lines else "")
