@@ -94,11 +94,13 @@
 //! process model: one worker thread, renders serialized (a 1 vCPU
 //! box; sequential keeps the peak bounded to one render at a
 //! time). requests are handled on one thread each so /health stays
-//! responsive mid-render; render jobs go through a channel of
-//! depth 1 (one in flight, one queued). a render past 60s gets a
-//! 504 — the worker finishes the orphaned render in the
-//! background (its work is bounded by the API's caps: 4096px, 20
-//! layers), the process never hangs, and the next job proceeds.
+//! responsive mid-render; render jobs go through the `JobQueue`
+//! (depth 1: one in flight, one queued) instead of a channel, so
+//! the enqueue side can see both jobs' session tokens and abandon
+//! same-session work. a render past 60s gets a 504 — the worker
+//! finishes the orphaned render in the background (its work is
+//! bounded by the API's caps: 4096px, 20 layers), the process never
+//! hangs, and the next job proceeds.
 //!
 //! limits (same as the API, so the sidecar can't be used to bypass
 //! them): image at most 4096x4096, at most 20 steps, body at most
@@ -109,13 +111,13 @@
 //! sidecar never listens on a public interface.
 
 use std::io::{self, Read};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use gigglebitch_core::{
-    jpeg_encode, render_pixels, render_pixels_with_preview, resize_rgb, Frame, Step,
-    BLEND_NAMES, EFFECT_NAMES,
+    jpeg_encode, render_pixels_with_preview, resize_rgb, Frame, Step,
+    RENDER_CANCELLED, BLEND_NAMES, EFFECT_NAMES,
 };
 use rand::Rng;
 use tiny_http::{Header, Method, Response, Server};
@@ -131,6 +133,13 @@ const PREVIEW_WIDTH: usize = 400;
 /// a render job for the single worker thread. preview jobs carry
 /// a channel for framed multipart chunks (see handle_preview);
 /// render jobs carry the old one-shot reply channel.
+///
+/// `session` is the web IDE's per-tab render session token
+/// (`X-Giggle-Session`, spec: render-session-token §1) — None for
+/// the discord bot and any client that sends no token. `cancel`
+/// is this job's own flag: the queue sets it when a newer job
+/// from the same session arrives while this one is in flight,
+/// and the pipeline checks it at each hook point.
 enum Job {
     Render {
         image: Vec<u8>,
@@ -138,6 +147,8 @@ enum Job {
         height: usize,
         steps: Vec<Step>,
         seed: i64,
+        session: Option<String>,
+        cancel: Arc<AtomicBool>,
         reply: mpsc::Sender<Result<(Vec<u8>, Vec<String>), String>>,
     },
     Preview {
@@ -146,9 +157,41 @@ enum Job {
         height: usize,
         steps: Vec<Step>,
         seed: i64,
+        session: Option<String>,
+        cancel: Arc<AtomicBool>,
         boundary: String,
         frames: mpsc::Sender<Vec<u8>>,
     },
+}
+
+impl Job {
+    fn session(&self) -> Option<&str> {
+        match self {
+            Job::Render { session, .. } | Job::Preview { session, .. } => {
+                session.as_deref()
+            }
+        }
+    }
+
+    /// is this a render job (not a preview)? decides which
+    /// cancelled counter a dropped job increments.
+    fn is_render(&self) -> bool {
+        matches!(self, Job::Render { .. })
+    }
+
+    /// notify the owner that this queued job was dropped without
+    /// starting (same-session replacement, §2): a render job's
+    /// request thread wakes with the Cancelled error and answers
+    /// 499; a preview job's frames sender just drops, so its
+    /// stream ends early with no final part. the caller counts
+    /// the cancellation — this only delivers the news.
+    fn notify_cancelled(self) {
+        if let Job::Render { reply, .. } = self {
+            let _ = reply.send(Err(RENDER_CANCELLED.to_string()));
+        }
+        // Preview: dropping self drops `frames`; the ChannelReader
+        // hits EOF and the stream ends early.
+    }
 }
 
 struct Counters {
@@ -156,6 +199,118 @@ struct Counters {
     failed: AtomicU64,
     previews_completed: AtomicU64,
     previews_failed: AtomicU64,
+    renders_cancelled: AtomicU64,
+    previews_cancelled: AtomicU64,
+}
+
+/// the single worker's job queue: one slot, depth 1 like the old
+/// `sync_channel(1)`, but the enqueue side can see the queued
+/// job's session and the in-flight job's session + cancel flag —
+/// that visibility is what lets a new job from the same session
+/// abandon both (spec §2). the worker takes the queued job and
+/// runs it without holding the lock; request threads block on
+/// `slot_free` when the slot is held by another session's job,
+/// which is the same backpressure the channel's send gave them.
+struct JobQueue {
+    inner: Mutex<QueueState>,
+    has_job: Condvar,
+    slot_free: Condvar,
+}
+
+struct QueueState {
+    queued: Option<Job>,
+    /// token + cancel flag of the job the worker is running now.
+    in_flight: Option<(Option<String>, Arc<AtomicBool>)>,
+}
+
+impl JobQueue {
+    fn new() -> Self {
+        JobQueue {
+            inner: Mutex::new(QueueState {
+                queued: None,
+                in_flight: None,
+            }),
+            has_job: Condvar::new(),
+            slot_free: Condvar::new(),
+        }
+    }
+
+    /// enqueue a job. same-session rules (§2), re-checked after
+    /// every wake — the in-flight job can change while this call
+    /// waits for a free slot:
+    /// - same token as the in-flight job → set its flag; the
+    ///   pipeline aborts it at the next hook point.
+    /// - same token as the queued job → drop the queued job
+    ///   without starting it (counted cancelled here, at the
+    ///   drop site — the worker never sees it) and take the slot.
+    /// - different token, or no token → wait for the slot, as the
+    ///   old channel send did. an untokened job cancels nothing
+    ///   and is cancelled by nothing.
+    fn enqueue(&self, job: Job, counters: &Arc<Counters>) {
+        let mut state = self.inner.lock().unwrap();
+        loop {
+            if let Some(session) = job.session() {
+                if let Some((Some(in_flight), flag)) = &state.in_flight {
+                    if in_flight == session {
+                        flag.store(true, Ordering::Relaxed);
+                    }
+                }
+                if let Some(queued) = &state.queued {
+                    if queued.session() == Some(session) {
+                        let old = state.queued.take().unwrap();
+                        let render = old.is_render();
+                        old.notify_cancelled();
+                        if render {
+                            counters
+                                .renders_cancelled
+                                .fetch_add(1, Ordering::Relaxed);
+                        } else {
+                            counters
+                                .previews_cancelled
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
+                    }
+                }
+            }
+            if state.queued.is_none() {
+                state.queued = Some(job);
+                self.has_job.notify_one();
+                return;
+            }
+            state = self.slot_free.wait(state).unwrap();
+        }
+    }
+
+    /// the worker's take: wait for a queued job, move it out,
+    /// free the slot, record it as in flight. runs until process
+    /// exit — there is no shutdown signal in this program, same
+    /// as the old `while let Ok(job) = jobs_rx.recv()` loop.
+    fn take(&self) -> Job {
+        let mut state = self.inner.lock().unwrap();
+        while state.queued.is_none() {
+            state = self.has_job.wait(state).unwrap();
+        }
+        let job = state.queued.take().unwrap();
+        self.slot_free.notify_all();
+        let (session, cancel) = match &job {
+            Job::Render {
+                session, cancel, ..
+            }
+            | Job::Preview {
+                session, cancel, ..
+            } => (session.clone(), Arc::clone(cancel)),
+        };
+        state.in_flight = Some((session, cancel));
+        job
+    }
+
+    /// the worker calls this when a job finishes, whatever the
+    /// outcome, so the next same-session arrival no longer sees
+    /// a stale in-flight token.
+    fn finish(&self) {
+        let mut state = self.inner.lock().unwrap();
+        state.in_flight = None;
+    }
 }
 
 fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>> {
@@ -169,6 +324,24 @@ fn json_response(status: u16, body: String) -> Response<std::io::Cursor<Vec<u8>>
 
 fn error_response(status: u16, msg: &str) -> Response<std::io::Cursor<Vec<u8>>> {
     json_response(status, serde_json::json!({"error": msg}).to_string())
+}
+
+/// the `X-Giggle-Session` header: the web IDE's per-tab render
+/// session token (spec §1). identity, not a credential — taken
+/// as-is, never validated against anything. missing or blank
+/// means no token: today's behaviour, cancels nothing and is
+/// cancelled by nothing.
+fn session_header(request: &tiny_http::Request) -> Option<String> {
+    let v = request
+        .headers()
+        .iter()
+        .find(|h| h.field.equiv("X-Giggle-Session"))
+        .map(|h| h.value.as_str().trim().to_string())?;
+    if v.is_empty() {
+        None
+    } else {
+        Some(v)
+    }
 }
 
 fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
@@ -353,7 +526,7 @@ fn parse_render(
 
 fn handle_render(
     mut request: tiny_http::Request,
-    jobs: &mpsc::SyncSender<Job>,
+    queue: &Arc<JobQueue>,
     counters: &Arc<Counters>,
 ) {
     let mut body = Vec::new();
@@ -371,19 +544,24 @@ fn handle_render(
             match parse_render(&request, &body) {
                 Err(e) => error_response(400, &e),
                 Ok((image, width, height, steps, seed)) => {
+                    let session = session_header(&request);
                     let job = Job::Render {
                         image,
                         width,
                         height,
                         steps,
                         seed,
+                        session,
+                        cancel: Arc::new(AtomicBool::new(false)),
                         reply: tx,
                     };
                     // one queued job max; a second sender blocks
-                    // until the worker takes the queued one.
-                    if jobs.send(job).is_err() {
-                        error_response(503, "renderer shutting down")
-                    } else {
+                    // until the worker takes the queued one. the
+                    // queue never closes — there is no shutdown
+                    // path in this program — so enqueue returns
+                    // once the job is in the slot.
+                    queue.enqueue(job, counters);
+                    {
                         match rx.recv_timeout(RENDER_TIMEOUT) {
                             Ok(Ok((pixels, warnings))) => {
                                 counters.completed.fetch_add(1, Ordering::Relaxed);
@@ -428,8 +606,26 @@ fn handle_render(
                                     )
                             }
                             Ok(Err(e)) => {
-                                counters.failed.fetch_add(1, Ordering::Relaxed);
-                                error_response(400, &e)
+                                if e == RENDER_CANCELLED {
+                                    // superseded by a newer render
+                                    // from the same session: counted
+                                    // cancelled at the cancel site
+                                    // (worker or enqueue), never
+                                    // failed, never a timeout. the
+                                    // client has already moved on —
+                                    // the frontend aborts the old
+                                    // fetch before it sends the new
+                                    // one (spec §4) — so 499 here is
+                                    // a signal for other clients,
+                                    // not something the IDE sees.
+                                    json_response(
+                                        499,
+                                        serde_json::json!({"error": "render superseded by a newer render from the same session"}).to_string(),
+                                    )
+                                } else {
+                                    counters.failed.fetch_add(1, Ordering::Relaxed);
+                                    error_response(400, &e)
+                                }
                             }
                             Err(mpsc::RecvTimeoutError::Timeout) => {
                                 // the worker is still on the orphaned
@@ -468,8 +664,10 @@ fn handle_health(
         "uptime_secs": started.elapsed().as_secs(),
         "renders_completed": counters.completed.load(Ordering::Relaxed),
         "renders_failed": counters.failed.load(Ordering::Relaxed),
+        "renders_cancelled": counters.renders_cancelled.load(Ordering::Relaxed),
         "previews_completed": counters.previews_completed.load(Ordering::Relaxed),
         "previews_failed": counters.previews_failed.load(Ordering::Relaxed),
+        "previews_cancelled": counters.previews_cancelled.load(Ordering::Relaxed),
     })
     .to_string();
     let _ = request.respond(json_response(200, body));
@@ -560,7 +758,7 @@ impl Read for ChannelReader {
 /// stream early, never produce a clean error status.
 fn handle_preview(
     mut request: tiny_http::Request,
-    jobs: &mpsc::SyncSender<Job>,
+    queue: &Arc<JobQueue>,
     counters: &Arc<Counters>,
 ) {
     let _ = counters;
@@ -595,19 +793,19 @@ fn handle_preview(
         rand::rng().random::<u64>()
     );
     let (tx, rx) = mpsc::channel();
+    let session = session_header(&request);
     let job = Job::Preview {
         image,
         width,
         height,
         steps,
         seed,
+        session,
+        cancel: Arc::new(AtomicBool::new(false)),
         boundary: boundary.clone(),
         frames: tx,
     };
-    if jobs.send(job).is_err() {
-        let _ = request.respond(error_response(503, "renderer shutting down"));
-        return;
-    }
+    queue.enqueue(job, counters);
     let reader = ChannelReader::new(rx, Instant::now() + RENDER_TIMEOUT);
     let content_type = format!("multipart/x-mixed-replace; boundary={boundary}");
     let resp = Response::new(
@@ -638,38 +836,62 @@ fn main() {
         failed: AtomicU64::new(0),
         previews_completed: AtomicU64::new(0),
         previews_failed: AtomicU64::new(0),
+        renders_cancelled: AtomicU64::new(0),
+        previews_cancelled: AtomicU64::new(0),
     });
     // one worker, renders serialized. depth 1: one render in
     // flight, one queued — the peak stays one render's frames.
-    let (jobs_tx, jobs_rx) = mpsc::sync_channel::<Job>(1);
+    // the queue (not a channel) is what lets a new job from the
+    // same session abandon the in-flight and queued jobs (§2).
+    let queue = Arc::new(JobQueue::new());
+    let worker_queue = Arc::clone(&queue);
     let worker_counters = Arc::clone(&counters);
-    std::thread::spawn(move || {
-        while let Ok(job) = jobs_rx.recv() {
-            match job {
-                Job::Render {
-                    image,
-                    width,
-                    height,
-                    steps,
-                    seed,
-                    reply,
-                } => {
-                    let result =
-                        render_pixels(&image, width, height, &steps, seed)
-                            .map(|r| (r.pixels, r.warnings));
-                    // the request thread may have timed out and gone away;
-                    // a failed send just drops the result.
-                    let _ = reply.send(result);
+    std::thread::spawn(move || loop {
+        let job = worker_queue.take();
+        match job {
+            Job::Render {
+                image,
+                width,
+                height,
+                steps,
+                seed,
+                session: _,
+                cancel,
+                reply,
+            } => {
+                // the buffered path has no preview hook, but the
+                // cancel flag is checked at the hook points either
+                // way (pipeline.rs), so a /render aborts between
+                // layers exactly like a /preview.
+                let result = render_pixels_with_preview(
+                    &image, width, height, &steps, seed, None, Some(&cancel),
+                )
+                .map(|r| (r.pixels, r.warnings));
+                if let Err(e) = &result {
+                    if e == RENDER_CANCELLED {
+                        // counted cancelled here, at the worker —
+                        // the request thread answers 499 and counts
+                        // nothing.
+                        worker_counters
+                            .renders_cancelled
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
                 }
-                Job::Preview {
-                    image,
-                    width,
-                    height,
-                    steps,
-                    seed,
-                    boundary,
-                    frames,
-                } => {
+                // the request thread may have timed out and gone away;
+                // a failed send just drops the result.
+                let _ = reply.send(result);
+            }
+            Job::Preview {
+                image,
+                width,
+                height,
+                steps,
+                seed,
+                session: _,
+                cancel,
+                boundary,
+                frames,
+            } => {
                     // the hook frames each layer's JPEG as a
                     // multipart part and sends it down the channel
                     // as it lands; the request thread streams those
@@ -705,6 +927,7 @@ fn main() {
                         &steps,
                         seed,
                         Some(&mut hook),
+                        Some(&cancel),
                     );
                     match result {
                         Ok(r) => {
@@ -726,6 +949,20 @@ fn main() {
                                 .previews_completed
                                 .fetch_add(1, Ordering::Relaxed);
                         }
+                        Err(e) if e == RENDER_CANCELLED => {
+                            // no final part: the client sees the
+                            // stream end early. the request thread
+                            // already sent 200, so there is no clean
+                            // error status to give — the API treats
+                            // a stream with no final part as a
+                            // failed preview only when the request
+                            // is still current (server.py checks
+                            // the session). counted cancelled here,
+                            // never failed.
+                            worker_counters
+                                .previews_cancelled
+                                .fetch_add(1, Ordering::Relaxed);
+                        }
                         Err(_) => {
                             // no final part: the client sees the
                             // stream end early. the request thread
@@ -740,12 +977,12 @@ fn main() {
                     }
                     // `frames` drops here: the reader hits EOF.
                 }
-            }
         }
+        worker_queue.finish();
     });
     eprintln!("gigglebitch-renderer listening on {addr} (pid {})", std::process::id());
     for request in server.incoming_requests() {
-        let jobs = jobs_tx.clone();
+        let queue = Arc::clone(&queue);
         let counters = Arc::clone(&counters);
         // the query string is not part of the route: /render?stream=1
         // is /render. strip it before matching.
@@ -757,8 +994,8 @@ fn main() {
             .to_string();
         std::thread::spawn(move || match (request.method(), path.as_str()) {
             (&Method::Get, "/health") => handle_health(request, started, &counters),
-            (&Method::Post, "/render") => handle_render(request, &jobs, &counters),
-            (&Method::Post, "/preview") => handle_preview(request, &jobs, &counters),
+            (&Method::Post, "/render") => handle_render(request, &queue, &counters),
+            (&Method::Post, "/preview") => handle_preview(request, &queue, &counters),
             _ => {
                 let _ = request.respond(error_response(404, "unknown route"));
             }
