@@ -54,10 +54,14 @@ import inspect
 import io
 import itertools
 import json
+import logging
 import os
 import re
 import secrets
+import sys
 import threading
+import time
+import uuid
 from collections import OrderedDict
 from datetime import datetime, timezone
 from pathlib import Path
@@ -101,13 +105,21 @@ from builder import (
     find_session_by_thread as _builder_by_thread,
     get_session as _builder_get,
     load_registry as _load_registry,
+    make_rid_logger,
     pick_free_models as _pick_free_models,
     registry_prompt_text as _registry_prompt_text,
+    reset_request_id as _reset_request_id,
     reset_session as _builder_reset,
     run_turn as _builder_run_turn,
     session_image_path as _builder_image_path,
     session_preview_path as _builder_preview_path,
+    set_request_id as _set_request_id,
 )
+
+# api request logging, correlatable with the bot by X-Request-ID —
+# see builder.py. one line per http request (from the middleware
+# below) plus turn lifecycle lines in builder_turn.
+log = make_rid_logger("gigglebitch.api")
 
 BASE_DIR = Path(__file__).resolve().parent
 PRESET_DIR = BASE_DIR / "data" / "presets"          # 69 shipped .glitch files (read-only seed source)
@@ -203,6 +215,34 @@ app.add_middleware(
         "X-Giggle-Stored",
     ],
 )
+
+
+@app.middleware("http")
+async def _request_id_middleware(request: Request, call_next):
+    """one correlation id per request, shared with the caller: the
+    bot sends X-Request-ID (one id per user message / turn attempt);
+    anything else gets a generated one. the id is echoed on the
+    response, set on builder's contextvar so every log line for this
+    request carries [rid=...] (it survives into the to_thread turn
+    worker), and logged once per request with status + duration — so
+    a bot journal line and an api journal line with the same rid are
+    the same call, co-located."""
+    rid = request.headers.get("x-request-id") or uuid.uuid4().hex[:12]
+    token = _set_request_id(rid)
+    t0 = time.monotonic()
+    try:
+        try:
+            response = await call_next(request)
+        except Exception:
+            log.exception("http %s %s raised after %.0fms", request.method,
+                          request.url.path, (time.monotonic() - t0) * 1000)
+            raise
+        response.headers["X-Request-ID"] = rid
+        log.info("http %s %s -> %s %.0fms", request.method, request.url.path,
+                 response.status_code, (time.monotonic() - t0) * 1000)
+        return response
+    finally:
+        _reset_request_id(token)
 
 
 # ---------- shared helpers ----------
@@ -1379,6 +1419,8 @@ async def builder_create_session(
             raise HTTPException(status_code=404, detail=f"no library entry {entry_id!r}")
         source, ref = "library", entry["id"]
     session = _builder_create(user_id, guild_id, thread_id, source, ref)
+    log.info("session created id=%s user=%s thread=%s source=%s ref=%s",
+             session["id"], user_id, thread_id, source, ref)
     if image is not None:
         path = _builder_image_path(session["id"])
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -1425,9 +1467,13 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
         raise HTTPException(status_code=404, detail=f"no builder session {session_id!r}")
     if str(session["owner_id"]) != str(user_id):
         raise HTTPException(status_code=403, detail="only the session owner can steer this build")
+    turn_t0 = time.monotonic()
+    log.info("turn received session=%s user=%s msg=%.80s", session_id, user_id,
+             (body.message or "").replace("\n", " "))
     try:
         _check_preview_source(session)
     except ValueError as e:
+        log.warning("turn rejected session=%s preview source gone: %s", session_id, e)
         return JSONResponse(status_code=400, content={"detail": str(e), "errors": [str(e)],
                                                       "session": session})
     # the turn validates + renders for this caller, so custom palettes
@@ -1467,6 +1513,11 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
             _builder_run_turn, session, body.message, validate_for_owner,
             registry_text=registry_text)
     except ValueError as e:
+        # the exact error is logged in builder.run_turn too; this line
+        # is the handler-side record (status + total time) so the 400
+        # is findable from the api journal alone.
+        log.warning("turn rejected session=%s after %.1fs: %s", session_id,
+                    time.monotonic() - turn_t0, e)
         return JSONResponse(status_code=400, content={"detail": str(e), "errors": [str(e)],
                                                       "session": session})
     try:
@@ -1475,14 +1526,19 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
         # a preview-source problem surfaced at render time (defence in
         # depth for the pre-check above): the turn already landed, so
         # keep the dsl, but say plainly why there is no preview.
+        log.warning("turn preview failed session=%s model=%s: %s", session_id, model, e)
         return JSONResponse(status_code=400,
                             content={"detail": str(e), "errors": [str(e)],
                                      "session": updated, "model": model, "dsl": updated["dsl"],
                                      "tools_used": tools_used})
     except Exception as e:
+        log.exception("turn preview crashed session=%s model=%s", session_id, model)
         return JSONResponse(status_code=500,
                             content={"detail": "preview render failed", "errors": [str(e)],
                                      "session": updated, "model": model, "dsl": updated["dsl"]})
+    log.info("turn done session=%s model=%s tools=%s turns=%s total=%.1fs",
+             session_id, model, ",".join(tools_used), updated["turns"],
+             time.monotonic() - turn_t0)
     return {"session": updated, "model": model, "dsl": updated["dsl"],
             "turns": updated["turns"], "max_turns": MAX_TURNS,
             "tools_used": tools_used,
@@ -1526,6 +1582,7 @@ def builder_save(session_id: str, body: BuilderSaveRequest, request: Request):
         saved = _store.preset_save("user", user_id, name, dsl_text, overwrite=body.overwrite)
     except StoreError as e:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
+    log.info("session saved id=%s name=%s user=%s", session_id, name, user_id)
     return {"name": name, "source": "user", "user_id": user_id, "layers": saved["layers"],
             "dsl": saved["dsl"]}
 
@@ -1536,6 +1593,7 @@ def builder_reset(session_id: str, body: BuilderOwnerRequest, request: Request):
     session = _builder_reset(session_id, user_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"no builder session {session_id!r} or not the owner")
+    log.info("session reset id=%s user=%s", session_id, user_id)
     return session
 
 
@@ -1545,6 +1603,7 @@ def builder_close(session_id: str, body: BuilderOwnerRequest, request: Request):
     session = _builder_close(session_id, user_id)
     if session is None:
         raise HTTPException(status_code=404, detail=f"no builder session {session_id!r} or not the owner")
+    log.info("session closed id=%s user=%s", session_id, user_id)
     return session
 
 
