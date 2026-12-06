@@ -10,6 +10,7 @@ Type=simple
 User=ubuntu
 WorkingDirectory=/home/ubuntu/gigglebitch-api
 Environment=PYTHONHASHSEED=0
+Environment=PYTHONUNBUFFERED=1
 Environment=PYTHONPATH=/home/ubuntu/gigglebitch-api
 Environment=GIGGLE_API_HOST=127.0.0.1
 Environment=GIGGLE_API_PORT=8000
