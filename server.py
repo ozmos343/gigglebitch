@@ -1388,8 +1388,8 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
                 for n, v in sorted(customs.items()))
         )
     try:
-        updated, model = _builder_run_turn(session, body.message, validate_for_owner,
-                                           registry_text=registry_text)
+        updated, model, tools_used = _builder_run_turn(session, body.message, validate_for_owner,
+                                                       registry_text=registry_text)
     except ValueError as e:
         return JSONResponse(status_code=400, content={"detail": str(e), "errors": [str(e)],
                                                       "session": session})
@@ -1401,13 +1401,15 @@ async def builder_turn(session_id: str, body: BuilderTurnRequest, request: Reque
         # keep the dsl, but say plainly why there is no preview.
         return JSONResponse(status_code=400,
                             content={"detail": str(e), "errors": [str(e)],
-                                     "session": updated, "model": model, "dsl": updated["dsl"]})
+                                     "session": updated, "model": model, "dsl": updated["dsl"],
+                                     "tools_used": tools_used})
     except Exception as e:
         return JSONResponse(status_code=500,
                             content={"detail": "preview render failed", "errors": [str(e)],
                                      "session": updated, "model": model, "dsl": updated["dsl"]})
     return {"session": updated, "model": model, "dsl": updated["dsl"],
             "turns": updated["turns"], "max_turns": MAX_TURNS,
+            "tools_used": tools_used,
             "preview_url": f"/builder/sessions/{session_id}/preview"}
 
 
