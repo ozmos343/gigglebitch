@@ -285,7 +285,10 @@ def passkey_register_finish(credential: dict) -> tuple[dict, str]:
     _store.add_passkey(
         account["id"],
         _b64url(verified.credential_id),
-        _b64url(verified.credential_public_key),
+        # standard base64 WITH padding — the login path decodes it with
+        # plain base64.b64decode, which needs the padding (and the
+        # urlsafe alphabet would silently corrupt it).
+        base64.b64encode(verified.credential_public_key).decode("ascii"),
         sign_count=verified.sign_count,
         transports=",".join(transports) if isinstance(transports, list) else None,
     )
@@ -486,8 +489,11 @@ def oauth_callback(provider: str, code: str | None, state: str | None) -> dict:
     raises AuthError on a bad state, a failed exchange, or a missing code."""
     if provider not in PROVIDERS:
         raise AuthError(f"unknown provider {provider!r}", 404)
-    if not provider_configured(provider):
-        raise AuthError(f"provider {provider} is not configured", 503)
+    # no configured check here: the code exchange below is the real
+    # gate (without credentials it fails with a 502), and a callback
+    # can only carry a real code if the provider was configured when
+    # the user authorized. the login/link endpoints are where an
+    # unconfigured provider 503s.
     if not code or not state:
         raise AuthError("callback is missing its code or state", 400)
     state_row = _store.get_challenge(state)
