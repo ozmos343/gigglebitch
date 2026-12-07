@@ -146,6 +146,64 @@ def _init_schema(conn) -> None:
             system INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (scope, owner_id, name)
         );
+        -- community identity (spec: community-design §3, step 1):
+        -- one account, many ways in. accounts hold the handle; providers
+        -- and passkeys are links attached to the account. sessions are
+        -- per-user bearer tokens (sha256-hashed at rest). challenges,
+        -- exchange codes and merge tokens live in the db, not memory,
+        -- so a deploy restart does not break a ceremony in flight.
+        CREATE TABLE IF NOT EXISTS accounts (
+            id TEXT PRIMARY KEY,
+            handle TEXT UNIQUE COLLATE NOCASE,
+            created_at TEXT,
+            updated_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS account_providers (
+            account_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            provider_user_id TEXT NOT NULL,
+            provider_username TEXT,
+            created_at TEXT,
+            PRIMARY KEY (provider, provider_user_id),
+            UNIQUE (account_id, provider)
+        );
+        CREATE TABLE IF NOT EXISTS passkey_credentials (
+            credential_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            public_key TEXT NOT NULL,
+            sign_count INTEGER NOT NULL DEFAULT 0,
+            transports TEXT,
+            created_at TEXT,
+            last_used_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS sessions (
+            token_hash TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            created_at TEXT,
+            expires_at TEXT,
+            last_used_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS auth_challenges (
+            challenge TEXT PRIMARY KEY,
+            purpose TEXT NOT NULL,
+            account_id TEXT,
+            handle TEXT,
+            expires_at TEXT,
+            data TEXT
+        );
+        CREATE TABLE IF NOT EXISTS auth_exchange_codes (
+            code_hash TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            expires_at TEXT,
+            used INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS auth_merge_tokens (
+            token_hash TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            provider TEXT NOT NULL,
+            provider_user_id TEXT NOT NULL,
+            expires_at TEXT
+        );
         """
     )
     # pre-blob databases (created before the blob redesign) gain the
@@ -1210,3 +1268,468 @@ def palette_share(name: str, user_id: str, guild_id: str, overwrite: bool = Fals
     return palette_save("server", guild_id, name, chars,
                         overwrite=overwrite, shared_by=user_id,
                         default_mode=default_mode)
+
+
+# ---------- community identity: accounts, providers, passkeys, sessions ----------
+# (spec: community-design §3. the account is the hub; a provider is a
+# way in, not the account. library/preset rows stay keyed by whatever
+# owner id created them — a discord snowflake or an account id — and
+# account_owner_ids() is the resolution: an account sees rows under
+# its own id AND under any linked discord snowflake. no migration,
+# no second copy: linking discord attaches the existing
+# snowflake-keyed rows.)
+
+import hashlib as _hashlib
+import secrets as _secrets
+
+
+def _account_dict(row) -> dict:
+    return {"id": row["id"], "handle": row["handle"],
+            "created_at": row["created_at"], "updated_at": row["updated_at"]}
+
+
+def new_account_id() -> str:
+    return "acc-" + _secrets.token_hex(6)
+
+
+def create_account(handle: str, account_id: str | None = None) -> dict:
+    """create an account. raises StoreError(409) if the handle is taken
+    (case-insensitive — the UNIQUE COLLATE NOCASE constraint)."""
+    account_id = account_id or new_account_id()
+    now = now_iso()
+    with _lock:
+        conn = _connect()
+        try:
+            try:
+                conn.execute(
+                    "INSERT INTO accounts (id, handle, created_at, updated_at) VALUES (?,?,?,?)",
+                    (account_id, handle, now, now),
+                )
+            except sqlite3.IntegrityError:
+                raise StoreError(f"handle {handle!r} is already taken", 409)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_account(account_id)
+
+
+def get_account(account_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+        return _account_dict(row) if row else None
+
+
+def get_account_by_handle(handle: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute("SELECT * FROM accounts WHERE handle=? COLLATE NOCASE",
+                           (handle,)).fetchone()
+        return _account_dict(row) if row else None
+
+
+def update_account_handle(account_id: str, handle: str) -> dict:
+    """change handle. raises StoreError(409) if taken."""
+    with _lock:
+        conn = _connect()
+        try:
+            try:
+                cur = conn.execute(
+                    "UPDATE accounts SET handle=?, updated_at=? WHERE id=?",
+                    (handle, now_iso(), account_id),
+                )
+            except sqlite3.IntegrityError:
+                raise StoreError(f"handle {handle!r} is already taken", 409)
+            if cur.rowcount == 0:
+                raise StoreError(f"no account {account_id!r}", 404)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_account(account_id)
+
+
+def delete_account(account_id: str) -> bool:
+    """delete the account and everything attached to it: provider links,
+    passkeys, sessions, exchange codes, merge tokens. library/preset
+    rows keyed by the account id are NOT deleted here — the merge path
+    moves them first; a plain delete leaves orphaned rows behind by
+    design (the same as deleting a discord user leaves their rows)."""
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+            conn.execute("DELETE FROM account_providers WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM passkey_credentials WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM auth_exchange_codes WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM auth_merge_tokens WHERE account_id=?", (account_id,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def list_account_providers(account_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM account_providers WHERE account_id=? ORDER BY provider",
+            (account_id,),
+        ).fetchall()
+        return [{"provider": r["provider"], "provider_user_id": r["provider_user_id"],
+                 "provider_username": r["provider_username"],
+                 "created_at": r["created_at"]} for r in rows]
+
+
+def get_provider_link(provider: str, provider_user_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM account_providers WHERE provider=? AND provider_user_id=?",
+            (provider, provider_user_id),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def link_provider(account_id: str, provider: str, provider_user_id: str,
+                  provider_username: str | None = None) -> dict:
+    """attach a provider to an account. raises StoreError(409) if the
+    provider id is already linked to a different account, or the
+    account already has this provider linked."""
+    with _lock:
+        conn = _connect()
+        try:
+            existing = conn.execute(
+                "SELECT account_id FROM account_providers WHERE provider=? AND provider_user_id=?",
+                (provider, provider_user_id),
+            ).fetchone()
+            if existing and existing["account_id"] != account_id:
+                raise StoreError(f"{provider} account is already linked to another account", 409)
+            if existing:
+                return dict(existing)
+            try:
+                conn.execute(
+                    """INSERT INTO account_providers
+                       (account_id, provider, provider_user_id, provider_username, created_at)
+                       VALUES (?,?,?,?,?)""",
+                    (account_id, provider, provider_user_id, provider_username, now_iso()),
+                )
+            except sqlite3.IntegrityError:
+                raise StoreError(f"account already has {provider} linked", 409)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_provider_link(provider, provider_user_id)
+
+
+def unlink_provider(account_id: str, provider: str) -> bool:
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "DELETE FROM account_providers WHERE account_id=? AND provider=?",
+                (account_id, provider),
+            )
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def account_owner_ids(account_id: str) -> list[str]:
+    """every owner id an account's library/preset rows may be keyed
+    under: its own account id, plus the discord snowflake of a linked
+    discord provider, if any. a discord-linked account keeps seeing
+    its snowflake-keyed rows; a passkey-only account sees only its
+    account-keyed rows. order: account id first, snowflake second."""
+    ids = [account_id]
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT provider_user_id FROM account_providers "
+            "WHERE account_id=? AND provider='discord'",
+            (account_id,),
+        ).fetchone()
+        if row:
+            ids.append(row["provider_user_id"])
+    return ids
+
+
+def count_ways_in(account_id: str) -> int:
+    """providers + passkeys: unlinking the last way in is refused."""
+    with _connect() as conn:
+        n_providers = conn.execute(
+            "SELECT COUNT(*) FROM account_providers WHERE account_id=?", (account_id,)
+        ).fetchone()[0]
+        n_passkeys = conn.execute(
+            "SELECT COUNT(*) FROM passkey_credentials WHERE account_id=?", (account_id,)
+        ).fetchone()[0]
+        return n_providers + n_passkeys
+
+
+# --- passkeys ---
+
+def add_passkey(account_id: str, credential_id: str, public_key_b64: str,
+                sign_count: int = 0, transports: str | None = None) -> dict:
+    now = now_iso()
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                """INSERT INTO passkey_credentials
+                   (credential_id, account_id, public_key, sign_count, transports, created_at, last_used_at)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (credential_id, account_id, public_key_b64, sign_count, transports, now, None),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return get_passkey(credential_id)
+
+
+def get_passkey(credential_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM passkey_credentials WHERE credential_id=?", (credential_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def list_passkeys(account_id: str) -> list[dict]:
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM passkey_credentials WHERE account_id=? ORDER BY created_at",
+            (account_id,),
+        ).fetchall()
+        return [{"id": r["credential_id"], "created_at": r["created_at"],
+                 "last_used_at": r["last_used_at"]} for r in rows]
+
+
+def list_passkey_rows(account_id: str) -> list[dict]:
+    """full rows (with public keys) — for login ceremony verification."""
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM passkey_credentials WHERE account_id=? ORDER BY created_at",
+            (account_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def update_passkey_sign_count(credential_id: str, sign_count: int) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE passkey_credentials SET sign_count=?, last_used_at=? WHERE credential_id=?",
+            (sign_count, now_iso(), credential_id),
+        )
+        conn.commit()
+
+
+# --- sessions ---
+
+def create_session(account_id: str, token_hash: str, expires_at: str) -> dict:
+    now = now_iso()
+    with _lock:
+        conn = _connect()
+        try:
+            conn.execute(
+                """INSERT INTO sessions (token_hash, account_id, created_at, expires_at, last_used_at)
+                   VALUES (?,?,?,?,?)""",
+                (token_hash, account_id, now, expires_at, now),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+    return {"token_hash": token_hash, "account_id": account_id,
+            "created_at": now, "expires_at": expires_at}
+
+
+def get_session(token_hash: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM sessions WHERE token_hash=?", (token_hash,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def touch_session(token_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "UPDATE sessions SET last_used_at=? WHERE token_hash=?",
+            (now_iso(), token_hash),
+        )
+        conn.commit()
+
+
+def revoke_session(token_hash: str) -> bool:
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM sessions WHERE token_hash=?", (token_hash,))
+            conn.commit()
+            return cur.rowcount > 0
+        finally:
+            conn.close()
+
+
+def revoke_sessions_for_account(account_id: str) -> int:
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()
+
+
+# --- challenges (webauthn ceremonies + oauth state) ---
+
+def save_challenge(challenge: str, purpose: str, account_id: str | None,
+                   handle: str | None, expires_at: str, data: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO auth_challenges (challenge, purpose, account_id, handle, expires_at, data)
+               VALUES (?,?,?,?,?,?)
+               ON CONFLICT(challenge) DO UPDATE
+               SET purpose=excluded.purpose, account_id=excluded.account_id,
+                   handle=excluded.handle, expires_at=excluded.expires_at, data=excluded.data""",
+            (challenge, purpose, account_id, handle, expires_at, data),
+        )
+        conn.commit()
+
+
+def get_challenge(challenge: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM auth_challenges WHERE challenge=?", (challenge,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_challenge(challenge: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM auth_challenges WHERE challenge=?", (challenge,))
+        conn.commit()
+
+
+# --- exchange codes (oauth callback -> session) ---
+
+def create_exchange_code(account_id: str, code_hash: str, expires_at: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO auth_exchange_codes (code_hash, account_id, expires_at, used) VALUES (?,?,?,0)",
+            (code_hash, account_id, expires_at),
+        )
+        conn.commit()
+
+
+def consume_exchange_code(code_hash: str) -> dict | None:
+    """single-use: returns the row and marks it used, or None if
+    unknown, expired, or already used."""
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM auth_exchange_codes WHERE code_hash=?", (code_hash,)
+            ).fetchone()
+            if row is None or row["used"]:
+                return None
+            if row["expires_at"] < now_iso():
+                return None
+            conn.execute(
+                "UPDATE auth_exchange_codes SET used=1 WHERE code_hash=?", (code_hash,)
+            )
+            conn.commit()
+            return dict(row)
+        finally:
+            conn.close()
+
+
+# --- merge tokens ---
+
+def create_merge_token(token_hash: str, account_id: str, provider: str,
+                       provider_user_id: str, expires_at: str) -> None:
+    """account_id is the OTHER account — the one whose stuff moves."""
+    with _connect() as conn:
+        conn.execute(
+            """INSERT INTO auth_merge_tokens (token_hash, account_id, provider, provider_user_id, expires_at)
+               VALUES (?,?,?,?,?)""",
+            (token_hash, account_id, provider, provider_user_id, expires_at),
+        )
+        conn.commit()
+
+
+def get_merge_token(token_hash: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM auth_merge_tokens WHERE token_hash=?", (token_hash,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_merge_token(token_hash: str) -> None:
+    with _connect() as conn:
+        conn.execute("DELETE FROM auth_merge_tokens WHERE token_hash=?", (token_hash,))
+        conn.commit()
+
+
+def merge_accounts(source_id: str, target_id: str) -> None:
+    """move everything from source into target, then delete source.
+    providers move unless target already has that provider (then the
+    source link is dropped — target's link wins). passkeys move.
+    library + preset rows keyed by the source ACCOUNT id move to the
+    target account id; rows keyed by the source's discord snowflake
+    stay keyed by the snowflake — they remain visible through the
+    moved discord link (account_owner_ids includes it), and the bot
+    keeps resolving the snowflake to the (merged) account. sessions
+    of the source are revoked."""
+    with _lock:
+        conn = _connect()
+        try:
+            for row in conn.execute(
+                "SELECT * FROM account_providers WHERE account_id=?", (source_id,)
+            ).fetchall():
+                has = conn.execute(
+                    "SELECT 1 FROM account_providers WHERE account_id=? AND provider=?",
+                    (target_id, row["provider"]),
+                ).fetchone()
+                if has:
+                    conn.execute(
+                        "DELETE FROM account_providers WHERE account_id=? AND provider=?",
+                        (source_id, row["provider"]),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE account_providers SET account_id=? WHERE account_id=? AND provider=?",
+                        (target_id, source_id, row["provider"]),
+                    )
+            conn.execute(
+                "UPDATE passkey_credentials SET account_id=? WHERE account_id=?",
+                (target_id, source_id),
+            )
+            conn.execute(
+                "UPDATE library SET owner_id=? WHERE scope='user' AND owner_id=?",
+                (target_id, source_id),
+            )
+            conn.execute(
+                "UPDATE presets SET owner_id=? WHERE scope='user' AND owner_id=?",
+                (target_id, source_id),
+            )
+            conn.execute("DELETE FROM sessions WHERE account_id=?", (source_id,))
+            conn.execute("DELETE FROM auth_exchange_codes WHERE account_id=?", (source_id,))
+            conn.execute("DELETE FROM auth_merge_tokens WHERE account_id=?", (source_id,))
+            conn.execute("DELETE FROM accounts WHERE id=?", (source_id,))
+            conn.commit()
+        finally:
+            conn.close()
+
+
+def adopt_library_rows(browser_id: str, account_id: str) -> int:
+    """reassign user-scope library rows saved under the anonymous
+    browser id (builderWebUserId) to the account. returns the count."""
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "UPDATE library SET owner_id=? WHERE scope='user' AND owner_id=?",
+                (account_id, browser_id),
+            )
+            conn.commit()
+            return cur.rowcount
+        finally:
+            conn.close()

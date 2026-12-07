@@ -63,7 +63,8 @@ from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse, PlainTextResponse, Response, StreamingResponse
+from fastapi.responses import (JSONResponse, PlainTextResponse, RedirectResponse,
+                             Response, StreamingResponse)
 from PIL import Image
 from pydantic import BaseModel
 
@@ -90,6 +91,9 @@ from gigglebitch.presets import PRESETS
 
 import store as _store
 from store import DATA_DIR, LIBRARY_DIR, StoreError, init_store
+
+import auth as _auth
+from auth import AuthError
 
 import builder as builder_mod
 from builder import (
@@ -616,8 +620,205 @@ def root():
     }
 
 
+# ---------- community identity (spec: community-design §3) ----------
+# per-user sessions, provider linking, webauthn. the shared bearer
+# token (require_api_token) still gates non-community writes; these
+# sessions gate only publishing and commenting (steps 3 and 7).
+# auth errors surface as the http status they carry (401 = re-login).
+
+def _auth_error_response(e: AuthError):
+    return JSONResponse(status_code=e.status, content={"detail": str(e), "errors": [str(e)]})
+
+
+def _optional_session_account(request: Request):
+    """the account behind a session bearer token, or None — never
+    raises. the shared api token is NOT a session: it resolves to
+    nothing here, so bot callers keep their old behaviour."""
+    try:
+        return _auth.session_account_from_token(_auth.bearer_token(request))
+    except Exception:
+        return None
+
+
+def _require_session(request: Request) -> dict:
+    try:
+        return _auth.require_session(request)
+    except AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+
+
+def _auth_frontend_redirect(**params: str):
+    return RedirectResponse(
+        url=_auth.frontend_url() + "/?" + "&".join(
+            f"{k}={v}" for k, v in params.items()),
+        status_code=302,
+    )
+
+
+class _PasskeyBeginRequest(BaseModel):
+    handle: str
+
+
+class _PasskeyFinishRequest(BaseModel):
+    credential: dict
+
+
+class _ExchangeRequest(BaseModel):
+    code: str
+
+
+class _HandleRequest(BaseModel):
+    handle: str
+
+
+class _MergeRequest(BaseModel):
+    merge_token: str
+
+
+class _AdoptRequest(BaseModel):
+    browser_id: str
+
+
+@app.get("/auth/providers")
+def auth_providers():
+    return {"providers": _auth.providers_status()}
+
+
+@app.post("/auth/passkey/register/begin")
+def auth_passkey_register_begin(body: _PasskeyBeginRequest, request: Request):
+    current = _optional_session_account(request)
+    try:
+        return _auth.passkey_register_begin(body.handle, current)
+    except AuthError as e:
+        return _auth_error_response(e)
+
+
+@app.post("/auth/passkey/register/finish")
+def auth_passkey_register_finish(body: _PasskeyFinishRequest):
+    try:
+        account, token = _auth.passkey_register_finish(body.credential)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(account), "session_token": token}
+
+
+@app.post("/auth/passkey/login/begin")
+def auth_passkey_login_begin(body: _PasskeyBeginRequest):
+    try:
+        return _auth.passkey_login_begin(body.handle)
+    except AuthError as e:
+        return _auth_error_response(e)
+
+
+@app.post("/auth/passkey/login/finish")
+def auth_passkey_login_finish(body: _PasskeyFinishRequest):
+    try:
+        account, token = _auth.passkey_login_finish(body.credential)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(account), "session_token": token}
+
+
+@app.get("/auth/{provider}/login")
+def auth_oauth_login(provider: str):
+    try:
+        return RedirectResponse(url=_auth.authorize_url(provider, "login"), status_code=302)
+    except AuthError as e:
+        return _auth_error_response(e)
+
+
+@app.get("/auth/{provider}/callback")
+def auth_oauth_callback(provider: str, code: str | None = None, state: str | None = None):
+    try:
+        result = _auth.oauth_callback(provider, code, state)
+    except AuthError as e:
+        return _auth_frontend_redirect(auth_error=str(e))
+    if result["kind"] == "merge":
+        return _auth_frontend_redirect(merge_token=result["merge_token"])
+    return _auth_frontend_redirect(
+        auth_code=_auth.issue_exchange_code(result["account"]["id"]))
+
+
+@app.post("/auth/session/exchange")
+def auth_session_exchange(body: _ExchangeRequest):
+    try:
+        account = _auth.consume_exchange_code(body.code)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(account),
+            "session_token": _auth.issue_session(account["id"])}
+
+
+@app.post("/auth/link/{provider}")
+def auth_link_provider(provider: str, request: Request):
+    account = _require_session(request)
+    try:
+        return RedirectResponse(
+            url=_auth.authorize_url(provider, "link", account["id"]), status_code=302)
+    except AuthError as e:
+        return _auth_error_response(e)
+
+
+@app.post("/auth/merge")
+def auth_merge(body: _MergeRequest, request: Request):
+    account = _require_session(request)
+    try:
+        merged = _auth.confirm_merge(account, body.merge_token)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(merged)}
+
+
+@app.get("/auth/me")
+def auth_me(request: Request):
+    return _auth.account_detail(_require_session(request))
+
+
+@app.post("/auth/handle")
+def auth_change_handle(body: _HandleRequest, request: Request):
+    account = _require_session(request)
+    try:
+        handle = _auth.validate_handle(body.handle)
+        updated = _store.update_account_handle(account["id"], handle)
+    except AuthError as e:
+        return _auth_error_response(e)
+    except StoreError as e:
+        return JSONResponse(status_code=e.status, content={"detail": str(e), "errors": [str(e)]})
+    return {"account": _auth.account_public(updated)}
+
+
+@app.post("/auth/unlink/{provider}")
+def auth_unlink_provider(provider: str, request: Request):
+    account = _require_session(request)
+    if provider not in _auth.PROVIDERS:
+        raise HTTPException(status_code=404, detail=f"unknown provider {provider!r}")
+    if _store.count_ways_in(account["id"]) <= 1:
+        raise HTTPException(
+            status_code=400,
+            detail="cannot unlink the last way into this account — add another way in first",
+        )
+    if not _store.unlink_provider(account["id"], provider):
+        raise HTTPException(status_code=404, detail=f"no {provider} link on this account")
+    return {"account": _auth.account_public(_store.get_account(account["id"]))}
+
+
+@app.post("/auth/logout")
+def auth_logout(request: Request):
+    _require_session(request)
+    _auth.revoke_token(_auth.bearer_token(request))
+    return {"ok": True}
+
+
+@app.post("/auth/adopt")
+def auth_adopt(body: _AdoptRequest, request: Request):
+    account = _require_session(request)
+    browser_id = validate_snowflake(body.browser_id, "browser_id")
+    adopted = _store.adopt_library_rows(browser_id, account["id"])
+    return {"adopted": adopted}
+
+
 @app.get("/presets")
-def list_presets(include: str = "all", user_id: str | None = None, guild_id: str | None = None):
+def list_presets(request: Request, include: str = "all", user_id: str | None = None, guild_id: str | None = None):
     include = include.lower()
     if include not in ("all", "builtin", "file", "user", "server"):
         raise HTTPException(status_code=400, detail="include must be all, builtin, file, user, or server")
@@ -625,6 +826,12 @@ def list_presets(include: str = "all", user_id: str | None = None, guild_id: str
     guild_id = validate_snowflake(guild_id, "guild_id")
     if user_id or guild_id:
         presets = resolved_presets(user_id, guild_id)
+    elif (session_account := _optional_session_account(request)) is not None:
+        # an authed account's presets may be keyed by its account id
+        # or a linked discord snowflake — union both layers.
+        presets = {}
+        for oid in _auth.account_owner_ids(session_account):
+            presets.update(resolved_presets(oid, guild_id))
     else:
         presets = all_presets()
     if include != "all":
@@ -633,10 +840,17 @@ def list_presets(include: str = "all", user_id: str | None = None, guild_id: str
 
 
 @app.get("/presets/{name}")
-def get_preset(name: str, user_id: str | None = None, guild_id: str | None = None):
+def get_preset(name: str, request: Request, user_id: str | None = None, guild_id: str | None = None):
     user_id = validate_snowflake(user_id, "user_id")
     guild_id = validate_snowflake(guild_id, "guild_id")
     preset = resolve_preset(name.strip().lower(), user_id, guild_id)
+    if preset is None and not user_id:
+        session_account = _optional_session_account(request)
+        if session_account is not None:
+            for oid in _auth.account_owner_ids(session_account):
+                preset = resolve_preset(name.strip().lower(), oid, guild_id)
+                if preset is not None:
+                    break
     if preset is None:
         raise HTTPException(status_code=404, detail=f"no preset named {name!r}")
     return preset
@@ -1037,28 +1251,52 @@ async def upload_library_entry(
 
 
 @app.get("/library")
-def list_library(scope: str = "user", owner_id: str | None = None, guild_id: str | None = None):
+def list_library(request: Request, scope: str = "user", owner_id: str | None = None,
+                 guild_id: str | None = None):
     scope = (scope or "user").lower()
     if scope not in ("user", "server", "all", "global"):
         raise HTTPException(status_code=400, detail="scope must be user, server, all, or global")
-    owner_id = validate_snowflake(owner_id, "owner_id") if owner_id else None
+    # an authed account lists its own library without naming an owner:
+    # rows may be keyed by the account id OR a linked discord snowflake
+    # (§3.5 — account_owner_ids), so the listing unions both.
+    session_account = _optional_session_account(request)
+    owner_ids = _auth.account_owner_ids(session_account) if session_account else []
+    if owner_id and owner_id in owner_ids:
+        pass  # an account id is not a snowflake — it is already verified as ours
+    else:
+        owner_id = validate_snowflake(owner_id, "owner_id") if owner_id else None
     guild_id = validate_snowflake(guild_id, "guild_id") if guild_id else None
-    if scope in ("user", "all") and not owner_id:
+    if scope in ("user", "all") and not owner_id and not owner_ids:
         raise HTTPException(status_code=400, detail="user scope needs owner_id")
     if scope == "server" and not guild_id:
         raise HTTPException(status_code=400, detail="server scope needs guild_id")
+    if owner_ids and scope in ("user", "all") and not owner_id:
+        seen: dict[str, dict] = {}
+        for oid in owner_ids:
+            for e in _store.library_list(scope, oid, guild_id):
+                seen[f"{e['scope']}:{e['id']}"] = e
+        entries = sorted(seen.values(), key=lambda e: (e["created_at"], e["id"]))
+        return {"entries": entries, "count": len(entries)}
     entries = _store.library_list(scope, owner_id, guild_id)
     return {"entries": entries, "count": len(entries)}
 
 
 @app.get("/library/{entry_id:path}/image")
-def get_library_image(entry_id: str, scope: str | None = None,
+def get_library_image(entry_id: str, request: Request, scope: str | None = None,
                       owner_id: str | None = None, guild_id: str | None = None):
     scope, owner_id, guild_id = _library_scope_owner(scope, owner_id, guild_id)
     # owner_id here is the caller's user id for user>server resolution;
     # for an explicit server lookup the caller passes owner_id=<guild_id>
     entry, _ = find_library_entry(entry_id, owner_id, guild_id, scope,
                                   owner_id if scope else None)
+    if entry is None:
+        # an authed account may own the entry under any of its owner ids
+        session_account = _optional_session_account(request)
+        if session_account and not scope:
+            for oid in _auth.account_owner_ids(session_account):
+                entry, _ = find_library_entry(entry_id, oid, guild_id)
+                if entry is not None:
+                    break
     if entry is None:
         raise HTTPException(status_code=404, detail=f"no library entry {entry_id!r}")
     path = _store.library_image_path(entry)
@@ -1069,11 +1307,18 @@ def get_library_image(entry_id: str, scope: str | None = None,
 
 
 @app.get("/library/{entry_id:path}")
-def get_library_entry(entry_id: str, scope: str | None = None,
+def get_library_entry(entry_id: str, request: Request, scope: str | None = None,
                       owner_id: str | None = None, guild_id: str | None = None):
     scope, owner_id, guild_id = _library_scope_owner(scope, owner_id, guild_id)
     entry, _ = find_library_entry(entry_id, owner_id, guild_id, scope,
                                   owner_id if scope else None)
+    if entry is None:
+        session_account = _optional_session_account(request)
+        if session_account and not scope:
+            for oid in _auth.account_owner_ids(session_account):
+                entry, _ = find_library_entry(entry_id, oid, guild_id)
+                if entry is not None:
+                    break
     if entry is None:
         raise HTTPException(status_code=404, detail=f"no library entry {entry_id!r}")
     return entry
