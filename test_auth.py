@@ -273,6 +273,22 @@ def test_link_unconfigured_provider_503(client):
     assert r.status_code == 503, r.text
 
 
+def test_link_configured_provider_returns_json_authorize_url(client, monkeypatch):
+    # the frontend calls link with fetch and navigates itself, so link
+    # returns JSON, not a redirect (a 302 would be followed by fetch to
+    # the provider's authorize page, which is not a navigation)
+    _, _, token = register(client, _handle("linker2"))
+    monkeypatch.setenv("DISCORD_CLIENT_ID", "test-client-id")
+    monkeypatch.setenv("DISCORD_CLIENT_SECRET", "test-client-secret")
+    r = client.post("/auth/link/discord", headers={"Authorization": f"Bearer {token}"},
+                    follow_redirects=False)
+    assert r.status_code == 200, r.text
+    url = r.json()["authorize_url"]
+    assert url.startswith("https://discord.com/oauth2/authorize"), url
+    assert "client_id=test-client-id" in url
+    assert "state=" in url
+
+
 # ---------- oauth callback machinery (exchange mocked) ----------
 
 def _mock_exchange(monkeypatch, provider_user_id, username):

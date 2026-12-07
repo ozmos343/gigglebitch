@@ -306,8 +306,14 @@ def validate_dsl(dsl_text: str, seed: int, user_id: str | None = None,
     except Exception as e:
         raise ValueError(f"dsl compiles but does not render: {e}") from e
     # warnings from the dry run (dropped glyphs, bag ignoring
-    # stochastic) ride on the pipeline so the caller can surface them.
-    pipeline.warnings = collect_dsl_warnings(pipeline)
+    # stochastic) ride on the pipeline so the caller can surface them,
+    # after the parse warnings compile_dsl already put there
+    # (shadowing etc.) — de-duplicated, parse warnings first.
+    seen = list(getattr(pipeline, "warnings", []) or [])
+    for w in collect_dsl_warnings(pipeline):
+        if w not in seen:
+            seen.append(w)
+    pipeline.warnings = seen
     return pipeline, layers
 
 
@@ -753,8 +759,10 @@ def auth_session_exchange(body: _ExchangeRequest):
 def auth_link_provider(provider: str, request: Request):
     account = _require_session(request)
     try:
-        return RedirectResponse(
-            url=_auth.authorize_url(provider, "link", account["id"]), status_code=302)
+        # JSON, not a redirect: the frontend calls this with fetch and then
+        # navigates to the authorize URL itself. a 302 here would be followed
+        # by fetch to the provider's authorize page, which is not a navigation.
+        return {"authorize_url": _auth.authorize_url(provider, "link", account["id"])}
     except AuthError as e:
         return _auth_error_response(e)
 

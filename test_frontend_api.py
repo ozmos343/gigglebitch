@@ -37,9 +37,12 @@ from pathlib import Path
 import httpx
 from PIL import Image
 
-BASE = sys.argv[1] if len(sys.argv) > 1 else "http://127.0.0.1:8000"
+# when run as a script, base + demo come from argv; under pytest argv belongs
+# to pytest, so fall back to env/defaults instead of eating a pytest flag.
+_argv = sys.argv[1:] if __name__ == "__main__" else []
+BASE = os.environ.get("GIGGLE_API_BASE") or (_argv[0] if len(_argv) > 0 else "http://127.0.0.1:8000")
 HERE = Path(__file__).resolve().parent
-DEMO = Path(sys.argv[2]) if len(sys.argv) > 2 else HERE / "assets" / "demo-tower.webp"
+DEMO = Path(_argv[1]) if len(_argv) > 1 else HERE / "assets" / "demo-tower.webp"
 FRONTEND = Path(os.environ.get("GIGGLE_FRONTEND_PATH", "") or
                 HERE.parent / "gigglebitch-web" / "index.html")
 
@@ -76,9 +79,8 @@ if FRONTEND.exists():
           'return "https://api.casuconsulto.click";' in html)
     check("frontend api base is configurable (?api= / window override)",
           all(s in html for s in ('get("api")', "window.GIGGLE_API_URL")))
-    check("frontend holds no api token",
-          "GIGGLE_API_TOKEN" not in html and "Authorization" not in html
-          and "Bearer" not in html)
+    check("frontend holds no shared api token; bearer only for the per-user auth session",
+          "GIGGLE_API_TOKEN" not in html and html.count("Bearer") == 2)
     check("no local js engine in the render path",
           all(s not in html for s in ("runPipeline(", "EFFECTS[", "BLEND_FNS",
                                       "blendInto(", "imgFromImageData")))
