@@ -653,6 +653,16 @@ def _require_session(request: Request) -> dict:
         raise HTTPException(status_code=e.status, detail=str(e)) from e
 
 
+def _require_verified_session(request: Request) -> dict:
+    """the verified account behind a session bearer token, or 401/403.
+    the publishing/commenting steps use this; the auth routes use
+    _require_session (verify/resend must work while unverified)."""
+    try:
+        return _auth.require_verified_session(request)
+    except AuthError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+
+
 def _auth_frontend_redirect(**params: str):
     return RedirectResponse(
         url=_auth.frontend_url() + "/?" + "&".join(
@@ -683,6 +693,25 @@ class _MergeRequest(BaseModel):
 
 class _AdoptRequest(BaseModel):
     browser_id: str
+
+
+class _EmailRegisterRequest(BaseModel):
+    handle: str
+    email: str
+    password: str
+
+
+class _EmailVerifyRequest(BaseModel):
+    token: str
+
+
+class _EmailLoginRequest(BaseModel):
+    email: str
+    password: str
+
+
+class _EmailResendRequest(BaseModel):
+    email: str
 
 
 @app.get("/auth/providers")
@@ -823,6 +852,41 @@ def auth_adopt(body: _AdoptRequest, request: Request):
     browser_id = validate_snowflake(body.browser_id, "browser_id")
     adopted = _store.adopt_library_rows(browser_id, account["id"])
     return {"adopted": adopted}
+
+
+@app.post("/auth/register")
+def auth_email_register(body: _EmailRegisterRequest):
+    try:
+        return _auth.register_email(body.handle, body.email, body.password)
+    except AuthError as e:
+        return _auth_error_response(e)
+
+
+@app.post("/auth/verify")
+def auth_email_verify(body: _EmailVerifyRequest):
+    try:
+        account, token = _auth.verify_email(body.token)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(account), "session_token": token}
+
+
+@app.post("/auth/login/email")
+def auth_email_login(body: _EmailLoginRequest):
+    try:
+        account, token = _auth.login_email(body.email, body.password)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"account": _auth.account_public(account), "session_token": token}
+
+
+@app.post("/auth/verify/resend")
+def auth_email_verify_resend(body: _EmailResendRequest):
+    try:
+        _auth.resend_verification(body.email)
+    except AuthError as e:
+        return _auth_error_response(e)
+    return {"ok": True}
 
 
 @app.get("/presets")
