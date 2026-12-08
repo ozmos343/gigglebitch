@@ -204,6 +204,20 @@ def _init_schema(conn) -> None:
             provider_user_id TEXT NOT NULL,
             expires_at TEXT
         );
+        CREATE TABLE IF NOT EXISTS account_credentials (
+            account_id TEXT PRIMARY KEY,
+            email TEXT UNIQUE COLLATE NOCASE,
+            salt TEXT NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at TEXT,
+            updated_at TEXT
+        );
+        CREATE TABLE IF NOT EXISTS email_verification_tokens (
+            token_hash TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            expires_at TEXT,
+            used INTEGER NOT NULL DEFAULT 0
+        );
         """
     )
     # pre-blob databases (created before the blob redesign) gain the
@@ -225,6 +239,13 @@ def _init_schema(conn) -> None:
     # NULL means "no default set" and the palette reads as ramp.
     if "default_mode" not in pcols:
         conn.execute("ALTER TABLE palettes ADD COLUMN default_mode TEXT")
+    # databases created before email signup gain the verified flag;
+    # pre-existing (passkey/oauth) accounts are verified by
+    # construction, so the default is 1 — only email accounts
+    # created unverified ever carry 0.
+    acols = {r[1] for r in conn.execute("PRAGMA table_info(accounts)").fetchall()}
+    if "email_verified" not in acols:
+        conn.execute("ALTER TABLE accounts ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 1")
 
 
 def _count_layers(dsl_text: str) -> int:
@@ -1284,17 +1305,22 @@ import secrets as _secrets
 
 
 def _account_dict(row) -> dict:
+    keys = row.keys()
     return {"id": row["id"], "handle": row["handle"],
-            "created_at": row["created_at"], "updated_at": row["updated_at"]}
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "email_verified": bool(row["email_verified"]) if "email_verified" in keys else True}
 
 
 def new_account_id() -> str:
     return "acc-" + _secrets.token_hex(6)
 
 
-def create_account(handle: str, account_id: str | None = None) -> dict:
+def create_account(handle: str, account_id: str | None = None,
+                   email_verified: bool = True) -> dict:
     """create an account. raises StoreError(409) if the handle is taken
-    (case-insensitive — the UNIQUE COLLATE NOCASE constraint)."""
+    (case-insensitive — the UNIQUE COLLATE NOCASE constraint).
+    email_verified defaults True: passkey/oauth accounts are verified
+    by construction. email registration passes False."""
     account_id = account_id or new_account_id()
     now = now_iso()
     with _lock:
@@ -1302,8 +1328,8 @@ def create_account(handle: str, account_id: str | None = None) -> dict:
         try:
             try:
                 conn.execute(
-                    "INSERT INTO accounts (id, handle, created_at, updated_at) VALUES (?,?,?,?)",
-                    (account_id, handle, now, now),
+                    "INSERT INTO accounts (id, handle, created_at, updated_at, email_verified) VALUES (?,?,?,?,?)",
+                    (account_id, handle, now, now, 1 if email_verified else 0),
                 )
             except sqlite3.IntegrityError:
                 raise StoreError(f"handle {handle!r} is already taken", 409)
@@ -1361,6 +1387,8 @@ def delete_account(account_id: str) -> bool:
             conn.execute("DELETE FROM sessions WHERE account_id=?", (account_id,))
             conn.execute("DELETE FROM auth_exchange_codes WHERE account_id=?", (account_id,))
             conn.execute("DELETE FROM auth_merge_tokens WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM account_credentials WHERE account_id=?", (account_id,))
+            conn.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (account_id,))
             conn.commit()
             return cur.rowcount > 0
         finally:
@@ -1451,7 +1479,7 @@ def account_owner_ids(account_id: str) -> list[str]:
 
 
 def count_ways_in(account_id: str) -> int:
-    """providers + passkeys: unlinking the last way in is refused."""
+    """providers + passkeys + email credential: unlinking the last way in is refused."""
     with _connect() as conn:
         n_providers = conn.execute(
             "SELECT COUNT(*) FROM account_providers WHERE account_id=?", (account_id,)
@@ -1459,7 +1487,10 @@ def count_ways_in(account_id: str) -> int:
         n_passkeys = conn.execute(
             "SELECT COUNT(*) FROM passkey_credentials WHERE account_id=?", (account_id,)
         ).fetchone()[0]
-        return n_providers + n_passkeys
+        n_email = conn.execute(
+            "SELECT COUNT(*) FROM account_credentials WHERE account_id=?", (account_id,)
+        ).fetchone()[0]
+        return n_providers + n_passkeys + n_email
 
 
 # --- passkeys ---
@@ -1702,6 +1733,20 @@ def merge_accounts(source_id: str, target_id: str) -> None:
                 "UPDATE passkey_credentials SET account_id=? WHERE account_id=?",
                 (target_id, source_id),
             )
+            # the credential moves if the target has none; if both
+            # accounts hold one, the target's wins and the source's is
+            # dropped (an email belongs to at most one account).
+            has_cred = conn.execute(
+                "SELECT 1 FROM account_credentials WHERE account_id=?", (target_id,)
+            ).fetchone()
+            if has_cred:
+                conn.execute(
+                    "DELETE FROM account_credentials WHERE account_id=?", (source_id,))
+            else:
+                conn.execute(
+                    "UPDATE account_credentials SET account_id=? WHERE account_id=?",
+                    (target_id, source_id),
+                )
             conn.execute(
                 "UPDATE library SET owner_id=? WHERE scope='user' AND owner_id=?",
                 (target_id, source_id),
@@ -1713,6 +1758,7 @@ def merge_accounts(source_id: str, target_id: str) -> None:
             conn.execute("DELETE FROM sessions WHERE account_id=?", (source_id,))
             conn.execute("DELETE FROM auth_exchange_codes WHERE account_id=?", (source_id,))
             conn.execute("DELETE FROM auth_merge_tokens WHERE account_id=?", (source_id,))
+            conn.execute("DELETE FROM email_verification_tokens WHERE account_id=?", (source_id,))
             conn.execute("DELETE FROM accounts WHERE id=?", (source_id,))
             conn.commit()
         finally:
@@ -1731,5 +1777,109 @@ def adopt_library_rows(browser_id: str, account_id: str) -> int:
             )
             conn.commit()
             return cur.rowcount
+        finally:
+            conn.close()
+
+
+# --- email credentials + verification tokens ---
+
+def set_account_verified(account_id: str) -> dict:
+    """mark an account verified (after its email token is consumed)."""
+    with _lock:
+        conn = _connect()
+        try:
+            cur = conn.execute(
+                "UPDATE accounts SET email_verified=1, updated_at=? WHERE id=?",
+                (now_iso(), account_id),
+            )
+            conn.commit()
+            if cur.rowcount == 0:
+                raise StoreError(f"no account {account_id!r}", 404)
+        finally:
+            conn.close()
+    return get_account(account_id)
+
+
+def create_credential(account_id: str, email: str, salt: str, password_hash: str) -> dict:
+    """store an email + password hash for an account. one credential
+    per account; an email belongs to at most one account. raises
+    StoreError(409) on a taken email."""
+    now = now_iso()
+    with _lock:
+        conn = _connect()
+        try:
+            try:
+                conn.execute(
+                    """INSERT INTO account_credentials
+                       (account_id, email, salt, password_hash, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?)""",
+                    (account_id, email, salt, password_hash, now, now),
+                )
+            except sqlite3.IntegrityError:
+                raise StoreError(
+                    f"an account with email {email!r} already exists — "
+                    "log in, or resend the verification email", 409)
+            conn.commit()
+        finally:
+            conn.close()
+    return get_credential(account_id)
+
+
+def get_credential(account_id: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM account_credentials WHERE account_id=?", (account_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def get_credential_by_email(email: str) -> dict | None:
+    with _connect() as conn:
+        row = conn.execute(
+            "SELECT * FROM account_credentials WHERE email=? COLLATE NOCASE",
+            (email,),
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def create_verification_token(account_id: str, token_hash: str, expires_at: str) -> None:
+    with _connect() as conn:
+        conn.execute(
+            "INSERT INTO email_verification_tokens (token_hash, account_id, expires_at, used) VALUES (?,?,?,0)",
+            (token_hash, account_id, expires_at),
+        )
+        conn.commit()
+
+
+def invalidate_verification_tokens(account_id: str) -> None:
+    """drop an account's pending tokens (resend issues a fresh one)."""
+    with _connect() as conn:
+        conn.execute(
+            "DELETE FROM email_verification_tokens WHERE account_id=? AND used=0",
+            (account_id,),
+        )
+        conn.commit()
+
+
+def consume_verification_token(token_hash: str) -> dict | None:
+    """single-use: returns the row and marks it used, or None if
+    unknown, expired, or already used. mirrors consume_exchange_code."""
+    with _lock:
+        conn = _connect()
+        try:
+            row = conn.execute(
+                "SELECT * FROM email_verification_tokens WHERE token_hash=?",
+                (token_hash,),
+            ).fetchone()
+            if row is None or row["used"]:
+                return None
+            if row["expires_at"] < now_iso():
+                return None
+            conn.execute(
+                "UPDATE email_verification_tokens SET used=1 WHERE token_hash=?",
+                (token_hash,),
+            )
+            conn.commit()
+            return dict(row)
         finally:
             conn.close()
