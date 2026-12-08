@@ -23,6 +23,7 @@ with each provider app.
 
 import base64
 import hashlib
+import hmac
 import json
 import os
 import re
@@ -36,6 +37,7 @@ from webauthn.helpers import base64url_to_bytes
 from webauthn.helpers.structs import PublicKeyCredentialDescriptor
 
 import store as _store
+import mailer as mailer_mod
 from store import StoreError, now_iso
 
 HANDLE_RE = re.compile(r"^[a-z0-9_]{3,32}$")
@@ -44,6 +46,12 @@ CHALLENGE_TTL = timedelta(minutes=5)
 EXCHANGE_TTL = timedelta(minutes=5)
 MERGE_TTL = timedelta(hours=1)
 OAUTH_STATE_TTL = timedelta(minutes=10)
+VERIFY_TTL = timedelta(hours=24)
+MIN_PASSWORD_LEN = 8
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+# scrypt, stdlib only — no bcrypt/argon2 in the venv, and no new
+# dependency: per-user 16-byte salt, n=16384, r=8, p=1, dklen=32.
+SCRYPT_N, SCRYPT_R, SCRYPT_P, SCRYPT_DKLEN = 16384, 8, 1, 32
 
 PROVIDERS = ("discord", "github", "google")
 PROVIDER_ENV = {
@@ -121,6 +129,35 @@ def derive_handle(username: str | None, provider: str) -> str:
     return candidate
 
 
+def hash_password(password: str) -> tuple[str, str]:
+    """scrypt hash of a password. returns (salt_hex, hash_hex) — the
+    salt is per-user random, the plaintext is never stored."""
+    salt = secrets.token_bytes(16)
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt,
+                            n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=SCRYPT_DKLEN)
+    return salt.hex(), digest.hex()
+
+
+def check_password(password: str, salt_hex: str, hash_hex: str) -> bool:
+    """constant-time check of a password against a stored hash."""
+    try:
+        salt = bytes.fromhex(salt_hex)
+        expected = bytes.fromhex(hash_hex)
+    except ValueError:
+        return False
+    digest = hashlib.scrypt(password.encode("utf-8"), salt=salt,
+                            n=SCRYPT_N, r=SCRYPT_R, p=SCRYPT_P, dklen=SCRYPT_DKLEN)
+    return hmac.compare_digest(digest, expected)
+
+
+def validate_email(email: str | None) -> str:
+    """lowercased, must look like an address. raises AuthError(400)."""
+    email = (email or "").strip().lower()
+    if not EMAIL_RE.match(email):
+        raise AuthError("email must look like an email address", 400)
+    return email
+
+
 # ---------- sessions ----------
 
 def _hash_token(token: str) -> str:
@@ -175,16 +212,33 @@ def require_session(request) -> dict:
     return account
 
 
+def require_verified_session(request) -> dict:
+    """the account behind the request's bearer session, verified.
+    passkey/oauth accounts are verified by construction, so this
+    only ever bites on an email account between registration and
+    verification — and no session is issued to an unverified account
+    in the first place, so this is defence in depth. the
+    publishing/commenting steps use this, not require_session."""
+    account = require_session(request)
+    if not account.get("email_verified", True):
+        raise AuthError(
+            "email not verified — check your inbox or resend the verification email", 403)
+    return account
+
+
 def account_public(account: dict) -> dict:
     return {"id": account["id"], "handle": account["handle"],
-            "created_at": account["created_at"]}
+            "created_at": account["created_at"],
+            "verified": bool(account.get("email_verified", True))}
 
 
 def account_detail(account: dict) -> dict:
+    cred = _store.get_credential(account["id"])
     return {
         "account": account_public(account),
         "providers": _store.list_account_providers(account["id"]),
         "passkeys": _store.list_passkeys(account["id"]),
+        "email": cred["email"] if cred else None,
     }
 
 
@@ -356,6 +410,118 @@ def passkey_login_finish(credential: dict) -> tuple[dict, str]:
     _store.update_passkey_sign_count(credential_id, verified.new_sign_count)
     _store.delete_challenge(challenge)
     return account, issue_session(account["id"])
+
+
+# ---------- email + password (spec §3.8) ----------
+
+def verify_link(token: str) -> str:
+    """the frontend link the mail carries: the frontend reads
+    ?verify= and posts the token to /auth/verify. the api serves no
+    redirect of its own, so the token never lands in the api's
+    access logs as a query string."""
+    return f"{frontend_url()}/?verify={token}"
+
+
+def _issue_verification_token(account_id: str) -> str:
+    """a fresh single-use token (24h), stored only as its hash."""
+    token = secrets.token_urlsafe(32)
+    expires = (datetime.now(timezone.utc) + VERIFY_TTL).isoformat()
+    _store.create_verification_token(account_id, _hash_token(token), expires)
+    return token
+
+
+def register_email(handle: str, email: str, password: str) -> dict:
+    """create an unverified account + credential, send the
+    verification mail. returns {"account", "email", "verified"} —
+    no session token: an unverified account holds no usable session.
+    raises AuthError(503) when the mailer is not configured, before
+    creating anything. if the mail fails to send, the account is
+    rolled back and it 502s — a half-created account with no mail
+    is worse than no account."""
+    if not mailer_mod.mailer_configured():
+        raise AuthError("email verification is not configured yet", 503)
+    handle = validate_handle(handle)
+    email = validate_email(email)
+    if len(password or "") < MIN_PASSWORD_LEN:
+        raise AuthError(
+            f"password must be at least {MIN_PASSWORD_LEN} characters", 400)
+    if _store.get_account_by_handle(handle) is not None:
+        raise AuthError(f"handle {handle!r} is already taken", 409)
+    if _store.get_credential_by_email(email) is not None:
+        raise AuthError(
+            "an account with this email already exists — "
+            "log in, or resend the verification email", 409)
+    try:
+        account = _store.create_account(handle, email_verified=False)
+    except StoreError as e:
+        raise AuthError(str(e), e.status)
+    try:
+        salt, password_hash = hash_password(password)
+        _store.create_credential(account["id"], email, salt, password_hash)
+        token = _issue_verification_token(account["id"])
+        mailer_mod.send_verification_email(email, verify_link(token))
+    except StoreError as e:
+        _store.delete_account(account["id"])
+        raise AuthError(str(e), e.status)
+    except mailer_mod.MailerError as e:
+        _store.delete_account(account["id"])
+        raise AuthError(f"could not send the verification email: {e}", 502)
+    return {"account": account_public(account), "email": email, "verified": False}
+
+
+def verify_email(token: str) -> tuple[dict, str]:
+    """consume a verification token, mark the account verified, issue
+    a session. returns (account, session_token)."""
+    row = _store.consume_verification_token(_hash_token(token or ""))
+    if row is None:
+        raise AuthError(
+            "verification link unknown, expired, or already used — "
+            "ask for a fresh one", 400)
+    account = _store.get_account(row["account_id"])
+    if account is None:
+        raise AuthError("account for this verification no longer exists", 400)
+    account = _store.set_account_verified(account["id"])
+    return account, issue_session(account["id"])
+
+
+def login_email(email: str, password: str) -> tuple[dict, str]:
+    """email + password login. a wrong password is 401 and never says
+    whether the email exists; a right password on an unverified
+    account is 403. returns (account, session_token)."""
+    cred = _store.get_credential_by_email(validate_email(email))
+    if cred is None or not check_password(password or "", cred["salt"],
+                                          cred["password_hash"]):
+        raise AuthError("email or password is incorrect", 401)
+    account = _store.get_account(cred["account_id"])
+    if account is None:
+        raise AuthError("email or password is incorrect", 401)
+    if not account.get("email_verified", True):
+        raise AuthError(
+            "email not verified — check your inbox or resend the verification email", 403)
+    return account, issue_session(account["id"])
+
+
+def resend_verification(email: str) -> None:
+    """send a fresh verification mail for an unverified account.
+    always silent success at the route level — it never reveals
+    whether the email exists. the 503 is raised before any lookup,
+    so an unconfigured mailer leaks nothing either. a failing relay
+    is swallowed here (unlike register): a 502 would reveal the
+    address exists."""
+    if not mailer_mod.mailer_configured():
+        raise AuthError("email verification is not configured yet", 503)
+    cred = _store.get_credential_by_email(validate_email(email))
+    if cred is None:
+        return
+    account = _store.get_account(cred["account_id"])
+    if account is None or account.get("email_verified", True):
+        return
+    _store.invalidate_verification_tokens(account["id"])
+    token = _issue_verification_token(account["id"])
+    try:
+        mailer_mod.send_verification_email(cred["email"], verify_link(token))
+    except mailer_mod.MailerError:
+        return
 
 
 # ---------- oauth ----------
