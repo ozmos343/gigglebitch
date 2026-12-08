@@ -13,7 +13,11 @@ decision that goes beyond what oz settled is marked **DECISION** —
 argue with those. identity is settled in full (§3); the remaining
 open questions are §9 Q6 and Q7, plus the flagged items (Q2
 tentative, Q1b's reading, Q4's proposed numbers, Q8's inferred
-delete rule).
+delete rule). revised Dec 7, 2026: §3.8 adds email + password as a
+second provider-less way in — see the revision note there; it
+revises the §3.4 DECISION "passkeys are the provider-less way in",
+which now reads as "passkeys are the recommended provider-less
+way in".
 
 ## tl;dr
 
@@ -35,11 +39,12 @@ not gated. share URLs are a short route carrying only the item id.
 preset versions are explicit, following the git model, with no cap.
 
 **identity** (§3) is settled: one account, many ways in — passkeys
-(WebAuthn) as the provider-less way in, plus OAuth2 providers
-(Discord and GitHub first, Google in the starting set), each
-linkable to the same account, so linking a provider syncs the
-account's library and presets to that provider's surface. the
-first sign-in creates the account; a provider already linked to
+(WebAuthn) and email + password as the provider-less ways in, plus
+OAuth2 providers (Discord and GitHub first, Google in the starting
+set), each linkable to the same account, so linking a provider syncs
+the account's library and presets to that provider's surface. the
+first sign-in creates the account (email registration is the
+explicit-create exception, §3.8); a provider already linked to
 another account offers to merge; handles are first-come-first-
 served and changeable; library rows saved under the anonymous
 browser id are adopted into the account. today's write auth is a
@@ -149,8 +154,10 @@ engine behind them.
 
 **0.6 identity is settled in shape (oz, Dec 6, 2026 ~20:11
 CST).** one account, multiple linked providers; a provider is a
-way in, not the account. passkeys (WebAuthn) are the provider-less
-way in; OAuth2 providers (Discord, GitHub, Google to start) are
+way in, not the account. passkeys (WebAuthn) and email + password
+are the provider-less ways in (§3.4, §3.8 — email added Dec 7,
+2026, revising this line: passkeys were the only provider-less way
+in until then); OAuth2 providers (Discord, GitHub, Google to start) are
 linkable to the same account, and linking one syncs the account's
 library and presets to that provider's surface (§3). identity
 only ever gates publishing and commenting — everything else stays
@@ -571,10 +578,11 @@ in with any linked way in opens the same account. this replaces
 the earlier framing of identity as picking one provider — that
 framing is superseded, and no single provider is the account.
 
-**3.4 the ways in.** two kinds, and an account may hold any
+**3.4 the ways in.** three kinds, and an account may hold any
 number of each.
 
-**passkeys (WebAuthn) — the provider-less way in, first-class.**
+**passkeys (WebAuthn) — the provider-less way in, first-class,
+and still the recommended one.**
 no third-party account, no password to forget, no email address
 to hand over. the device (or password manager) holds the
 credential; the API stores only the public part. oz, Dec 6,
@@ -602,6 +610,22 @@ the identity, and the API never sees a password. the provider
 list at launch is settled: Discord and GitHub first, Google in
 the starting set (oz, Dec 7, 2026, §0.7).
 
+**email + password — the second provider-less way in (oz, Dec 7,
+2026; built the same day, §3.8).** the familiar path: a handle,
+an email address, a password. the email is the recovery channel
+handle + passcode lacked, and verification proves the registrant
+owns the address — those two facts are the whole reason this
+exists alongside passkeys. the API stores only a slow hash of the
+password (scrypt, per-user salt — never plaintext, never a fast
+hash), and the account starts unverified: the extras stay gated
+until the address is verified (§3.8). passkeys remain the
+recommended way in — no password to forget, nothing to phish —
+but email + password is the path for someone who wants an account
+with nothing but an address, and for password recovery by email.
+the mailer is a pluggable SMTP sender (§3.8); until oz picks the
+transport, registration is refused with a clear not-configured
+error rather than pretending to send mail.
+
 **handle + passcode — dropped.** the old option B (the
 hardchats / dashboard pattern) is superseded as the
 recommended provider-less method by passkeys, and it is not kept
@@ -612,7 +636,14 @@ lost account unless oz resets it by hand), passcodes are weak
 secrets (sharing, guessing, reuse), and the machinery it would
 have needed (sessions, stored credential hashes) is needed for
 passkeys anyway, so keeping it saves nothing. **DECISION:** drop
-it; passkeys are the provider-less way in.
+it. **REVISED Dec 7, 2026:** the drop stands — handle + passcode
+is not resurrected by email + password, which is a different
+thing: it has the recovery channel handle + passcode lacked (a
+forgotten password is reset by email, not by oz by hand) and
+verification proves address ownership, so the two fatal flaws
+named above do not apply to it. what the revision changes is
+only the tail of the decision: passkeys are no longer the ONLY
+provider-less way in, they are the recommended one (§3.8).
 
 **the minted browser id — dropped.** the old no-accounts option
 (keying publishing and commenting off the per-browser
@@ -663,7 +694,12 @@ way in stays.
 **3.6 how an account comes into being — settled (oz, Dec 7,
 2026 ~14:40 CST).** the first sign-in creates the account: you
 sign in with a provider or register a passkey, and that creates
-the account with that way in attached. **FLAGGED:** oz's answer
+the account with that way in attached. email registration is the
+one exception to first-sign-in-creates: it is an explicit
+create-account step — pick a handle, give an email and a password,
+then verify the address (§3.8) — and the account exists before
+the first sign-in, unverified, until the verification lands.
+**FLAGGED:** oz's answer
 was a bare "yes" to the 1a/1b pair, so first-sign-in-creates is
 tacitus's reading of it — correctable if he meant the explicit
 create-account step (pick a handle, then add ways in). when you
@@ -680,6 +716,93 @@ publishing and commenting, and nothing else. anonymous by
 default; the engine, the restore, the pool reads, and
 remixing-as-an-action need no identity (§0.2, §3.1). whichever
 ways in an account holds, the bound is the same.
+
+**3.8 email + password (oz, Dec 7, 2026 — REVISION of the §3.4
+DECISION; built the same day).** the revision: "passkeys are the
+provider-less way in" becomes "passkeys are the recommended
+provider-less way in, email + password is the second one". why
+now: email is the recovery channel handle + passcode lacked — a
+forgotten password is reset by email, not by oz by hand — and
+verification proves address ownership, so an email account is
+anchored to something real in a way a bare handle + passcode
+never was. passkeys and OAuth are untouched by this section.
+
+the model is the same as providers: email is another way in on
+the one account, not the account. one credential row per account
+— an email address belongs to at most one account — holding the
+address and the password hash. an email credential counts as a way
+in for the last-way-in rule (§3.5): it is counted alongside
+providers and passkeys, so an account holding only an email
+credential is never left with zero ways in. (there is no
+unlink-email endpoint in this step; the count matters for the
+existing unlink-provider guard.)
+linking an email credential onto an existing passkey/OAuth
+account is not built — registration creates a new account; the
+link flow is a follow-up, not part of this step.
+
+- **registration.** `POST /auth/register` takes `{handle, email,
+  password}`. handle rules are the passkey rules (§3.4:
+  3–32 chars, `[a-z0-9_]`). email is lowercased and must look
+  like an address; password is at least 8 characters. a taken
+  handle is 409, same as passkey registration; a taken email is
+  409 too, and the error names the resend/login path. the account
+  is created unverified, the credential row is stored, a
+  verification token is issued, and the verification mail is
+  sent. registration returns no session token — an unverified
+  account holds no usable session — just the account and
+  `verified: false`.
+- **the password hash.** `hashlib.scrypt` from the stdlib, no new
+  dependency: per-user random salt (16 bytes), `n=16384, r=8,
+  p=1, dklen=32`, compared with `hmac.compare_digest`. the salt
+  and hash are stored; the plaintext password is never stored,
+  never logged, and never leaves the request. a fast hash of the
+  password alone is never the credential.
+- **the verification token.** random (`secrets.token_urlsafe`),
+  single-use, ~24h expiry. only a sha256 hash of the token is
+  stored — a database read must not leak a usable token — and
+  consuming it marks it used. resending issues a fresh token and
+  invalidates the pending ones.
+- **the verification link.** the mail carries a frontend link,
+  `https://glitch.casuconsulto.click/?verify=<token>` (frontend
+  URL from `GIGGLE_AUTH_FRONTEND_URL`, same as the OAuth
+  redirect base). the frontend reads `?verify=` and POSTs
+  `{"token": "<token>"}` to `POST /auth/verify`; the API does
+  not serve a redirect of its own, so the token never lands in
+  the API's access logs as a query string. a verified token marks
+  the account verified and returns a session, same shape as the
+  other logins: `{"account": {...}, "session_token": "<token>"}`.
+  an unknown, expired, or already-used token is 400.
+- **login.** `POST /auth/login/email` takes `{email, password}`
+  and returns the same `{"account", "session_token"}` shape as
+  the other logins. a wrong password is 401 — and the response
+  does not say whether the email exists. an unverified account
+  is 403 with "email not verified", pointing at resend.
+- **resend.** `POST /auth/verify/resend` takes `{email}` and
+  always returns `{"ok": true}` — it never reveals whether the
+  email exists. when the address belongs to an unverified account
+  it sends a fresh verification mail; otherwise it sends nothing
+  and still says ok.
+- **gating.** the account's extras (publishing, commenting,
+  library) stay gated until verified. passkey and OAuth accounts
+  are verified by construction — they were verified the moment
+  they were created — so the gate only ever bites on email
+  accounts, and only between registration and verification. the
+  enforcement is the verified flag on the account plus a
+  verified-session check the publishing/commenting steps use;
+  no session is issued to an unverified account in the first
+  place, so the gate is defence in depth, not the only lock.
+  `/auth/me` reports `verified` on the account.
+- **the mailer.** a pluggable SMTP sender driven by env vars:
+  `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS`,
+  `SMTP_FROM` (port 465 uses SMTP-over-SSL, otherwise STARTTLS
+  unless `SMTP_TLS=0`). **the transport is the one open decision
+  (oz, Dec 7, 2026: Gmail SMTP vs Resend, asked while this was
+  built)** — the code speaks plain SMTP, so either choice lands
+  as env vars, not a code change. there is no fake sender and no
+  log-only fallback: when no SMTP config is present, `POST
+  /auth/register` returns 503 with "email verification is not
+  configured yet" and creates nothing, and resend 503s the same
+  way. the env vars are documented in `.env.example`.
 
 ## 4. remixing
 
@@ -801,9 +924,9 @@ so the control is abuse detection, PROPOSED and not yet designed:
 what signals count as abusive and what happens when one is
 detected are open);
 impersonation (bounded by identity, §3: a handle belongs to an
-account whose ways in are verified provider identities or a
-passkey credential, and the minted-browser-id option, which had
-no defence at all, is dropped); abusive source images (the pool shows user-supplied
+account whose ways in are verified provider identities, a
+passkey credential, or a verified email address, and the
+minted-browser-id option, which had no defence at all, is dropped); abusive source images (the pool shows user-supplied
 images; moderation is reactive, and oz is the backstop); abuse of
 the public render endpoint (already public today — publishing
 does not change the render surface, §0.5).
