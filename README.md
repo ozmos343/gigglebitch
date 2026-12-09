@@ -633,13 +633,18 @@ live on ec2: instance `i-01f8f6bff968aad46`, t3.micro, ubuntu
 24.04, us-east-1c, `54.204.96.124`. the api runs from
 `/home/ubuntu/gigglebitch-api/`, the api unit is
 `systemd/gigglebitch-api.service` (user `ubuntu`,
-`WorkingDirectory=/home/ubuntu/gigglebitch-api`,
-`PYTHONHASHSEED=0`, `PYTHONPATH=/home/ubuntu/gigglebitch-api`,
+`WorkingDirectory=%h/gigglebitch-api`,
+`PYTHONHASHSEED=0`, `PYTHONPATH=%h/gigglebitch-api`,
 `GIGGLE_API_HOST=127.0.0.1`, `GIGGLE_API_PORT=8000`,
-`EnvironmentFile=-/home/ubuntu/gigglebitch-api/.env`,
-`ExecStart=/home/ubuntu/gigglebitch-api/.venv/bin/uvicorn
-server:app --host 127.0.0.1 --port 8000`, `Restart=always`,
-`RestartSec=5`). the api binds `127.0.0.1:8000` only — it is not
+`EnvironmentFile=-%h/gigglebitch-api/.env`,
+`ExecStart=%h/gigglebitch-api/.venv/bin/uvicorn
+server:app --host ${GIGGLE_API_HOST} --port ${GIGGLE_API_PORT}`,
+`Restart=always`,
+`RestartSec=5`). `%h` is the home of the unit's user, so the unit
+works for any deploy user — it resolves to `/home/ubuntu` on the
+live box. (the `/home/oz/gigglebitch-api` path that appears in some
+older notes is stale; the live path is `/home/ubuntu/gigglebitch-api`.)
+the api binds `127.0.0.1:8000` only — it is not
 public; caddy terminates tls at `https://api.casuconsulto.click`
 and proxies to it.
 
