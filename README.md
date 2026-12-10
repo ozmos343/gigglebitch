@@ -718,13 +718,17 @@ curl https://api.casuconsulto.click/feedback \
   -H "Authorization: Bearer <session token>"
 ```
 
-or straight from sqlite on the box, no token needed:
+or straight from sqlite on the box, no token needed (no `sqlite3`
+cli on the box — python3 instead):
 
 ```bash
-ssh ubuntu@54.204.96.124 \
-  "sqlite3 /home/ubuntu/gigglebitch-data/giggle.db \
-   \"SELECT id, created_at, name, contact, message FROM feedback \
-    ORDER BY created_at DESC, id DESC LIMIT 50;\""
+ssh ubuntu@54.204.96.124 'python3 -c "
+import sqlite3
+c = sqlite3.connect(\"/home/ubuntu/gigglebitch-data/giggle.db\")
+for r in c.execute(\"SELECT id, created_at, name, contact, message \
+  FROM feedback ORDER BY created_at DESC, id DESC LIMIT 50\"):
+    print(r)
+"'
 ```
 
 if the api is unreachable the ui shows an honest error with a
