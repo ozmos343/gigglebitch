@@ -70,6 +70,7 @@ def main():
               and isinstance(h.get("auth_required_for_writes"), bool)
               and h.get("public_posts") == [
                   "POST /render (ephemeral only)", "POST /dsl/validate",
+                  "POST /feedback",
                   "POST /builder/sessions", "POST /builder/sessions/{id}/turn",
                   "POST /builder/sessions/{id}/reset", "POST /builder/sessions/{id}/close"],
               str(h.get("auth_required_for_writes")) + " " + str(h.get("public_posts")))

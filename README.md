@@ -134,6 +134,8 @@ the web frontend calls this from the browser.
 | `GET /presets/{name}?user_id=&guild_id=` | one preset, resolved the same way |
 | `GET /effects` | 29 effects with param names/defaults, 20 blends, 4 detectors, palettes, `max_layers` |
 | `POST /dsl/validate` | json `dsl`, `seed?`, `user_id?`, `guild_id?` — compile + 128px dry-run, no image in or out. always 200: `valid`, `layers`, `errors` (`dsl:line:col`), `warnings`, `normalized` |
+| `POST /feedback` | json `message` (required, 1–5000 chars), `name?`, `contact?` — public, no token. stored in sqlite (`feedback` table). 5 sends per ip per 10 minutes (429 past that); only a sha256 of the ip is stored, never the raw ip. returns `ok`, `id`, `created_at` |
+| `GET /feedback?limit=&offset=` | oz only — needs a signed-in session (`Authorization: Bearer <session token>`, same session auth as the account routes). newest first, with `total` |
 | `GET /dsl/cheat-sheet` | the full dsl cheat sheet as markdown — what the discord bot sends for `/dsl`. no `/dsl` route exists |
 | `POST /render` | multipart: exactly one of `image` file / `image_id`, exactly one of `preset`, `dsl`, `dsl_file`; optional `seed` (default 343), `id` (base id for a fresh upload), `slug` (iteration name), `save` (`true` to store), `user_id`, `guild_id`. returns png bytes, with `X-Giggle-Seed`, `X-Giggle-Preset`, `X-Giggle-Layers`, `X-Giggle-Entry-Id`, `X-Giggle-Base-Id`, `X-Giggle-Source-Id`, `X-Giggle-Stored` (`true`/`false`), and `X-Giggle-Warnings` when the dry run warned. **ephemeral by default** — nothing is stored unless `id` / `slug` / `save=true` opts in (see below) |
 | `POST /preview/stream` | multipart: `image` + exactly one of `preset`, `dsl`, `dsl_file`, `seed?` — the per-layer preview stream for the web ide. one `image/jpeg` part per layer (~400px wide), then a final `image/png` part, byte-identical to what buffered `/render` returns for the same input. when the sidecar is unavailable the response is a plain buffered png instead, so the frontend falls back cleanly. no `image_id`, no saving, public like an ephemeral render. (this route is not listed by `GET /` — the root list is stale on this one point) |
@@ -696,6 +698,39 @@ the rust core and sidecar, and the engine specs
 `specs/param-range-audit.md`, and the rest). the engine is the
 source of truth for effects/blends/palettes/dsl parsing; this
 repo's cheat sheet is generated from its registry.
+
+## feedback
+
+the web ui has a feedback button: a small panel with a message
+box plus optional name + contact, posting to `POST /feedback`.
+it is public by design (no token — the browser holds no secret,
+like an ephemeral render), capped at 5 sends per ip per 10
+minutes, and stored in sqlite (`feedback` table in
+`$GIGGLE_DATA_DIR/giggle.db`). only a sha256 of the sender's ip
+is kept, for the rate limit — the raw ip is never stored.
+
+oz reads it two ways. either, signed in on the site, with the
+session token (it lives in the browser's localStorage under
+`gigglebitch.auth.session`):
+
+```bash
+curl https://api.casuconsulto.click/feedback \
+  -H "Authorization: Bearer <session token>"
+```
+
+or straight from sqlite on the box, no token needed:
+
+```bash
+ssh ubuntu@54.204.96.124 \
+  "sqlite3 /home/ubuntu/gigglebitch-data/giggle.db \
+   \"SELECT id, created_at, name, contact, message FROM feedback \
+    ORDER BY created_at DESC, id DESC LIMIT 50;\""
+```
+
+if the api is unreachable the ui shows an honest error with a
+retry, plus a mailto fallback to `oz@fbi.systems` — a
+self-hosted copy with no api configured degrades to that mailto,
+never a dead button.
 
 ## tests
 
