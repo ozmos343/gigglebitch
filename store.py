@@ -218,6 +218,21 @@ def _init_schema(conn) -> None:
             expires_at TEXT,
             used INTEGER NOT NULL DEFAULT 0
         );
+        -- feedback from the web ui (added 2026-12-09): what people
+        -- think of the tool, sent from directly inside gigglebitch.
+        -- ip_hash is a sha256 of the sender's ip, kept only so the
+        -- rate limit can tell senders apart — the raw ip is never
+        -- stored. user_agent is stored as sent, capped at write time.
+        CREATE TABLE IF NOT EXISTS feedback (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            message TEXT NOT NULL,
+            name TEXT,
+            contact TEXT,
+            ip_hash TEXT,
+            user_agent TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS feedback_created_idx ON feedback (created_at);
         """
     )
     # pre-blob databases (created before the blob redesign) gain the
@@ -1883,3 +1898,76 @@ def consume_verification_token(token_hash: str) -> dict | None:
             return dict(row)
         finally:
             conn.close()
+
+
+# ---------- feedback (web ui, added 2026-12-09) ----------
+
+FEEDBACK_MAX_MESSAGE = 5000
+FEEDBACK_MAX_NAME = 100
+FEEDBACK_MAX_CONTACT = 200
+FEEDBACK_RATE_LIMIT = 5          # sends per window, per ip hash
+FEEDBACK_RATE_WINDOW_SECONDS = 600
+
+
+def feedback_save(message: str, name: str | None = None,
+                  contact: str | None = None, ip_hash: str | None = None,
+                  user_agent: str | None = None) -> dict:
+    """store one feedback message. raises StoreError(400) on a bad
+    message — empty, or over the cap. name/contact are optional and
+    capped by the caller; empty strings become None."""
+    message = (message or "").strip()
+    if not message:
+        raise StoreError("message must not be empty", 400)
+    if len(message) > FEEDBACK_MAX_MESSAGE:
+        raise StoreError(
+            f"message is too long (max {FEEDBACK_MAX_MESSAGE} characters)", 400)
+    name = (name or "").strip() or None
+    contact = (contact or "").strip() or None
+    if name and len(name) > FEEDBACK_MAX_NAME:
+        raise StoreError(
+            f"name is too long (max {FEEDBACK_MAX_NAME} characters)", 400)
+    if contact and len(contact) > FEEDBACK_MAX_CONTACT:
+        raise StoreError(
+            f"contact is too long (max {FEEDBACK_MAX_CONTACT} characters)", 400)
+    if user_agent and len(user_agent) > 500:
+        user_agent = user_agent[:500]
+    with _connect() as conn:
+        cur = conn.execute(
+            "INSERT INTO feedback (message, name, contact, ip_hash,"
+            " user_agent, created_at) VALUES (?,?,?,?,?,?)",
+            (message, name, contact, ip_hash, user_agent, now_iso()),
+        )
+        conn.commit()
+        row = conn.execute(
+            "SELECT * FROM feedback WHERE id=?", (cur.lastrowid,)).fetchone()
+        return dict(row)
+
+
+def feedback_recent(limit: int = 50, offset: int = 0) -> list[dict]:
+    """newest first. the read side is for oz (session-gated in the
+    api) — no pagination beyond limit/offset, no filtering yet."""
+    limit = max(1, min(int(limit), 200))
+    offset = max(0, int(offset))
+    with _connect() as conn:
+        rows = conn.execute(
+            "SELECT * FROM feedback ORDER BY created_at DESC, id DESC"
+            " LIMIT ? OFFSET ?", (limit, offset)).fetchall()
+        return [dict(r) for r in rows]
+
+
+def feedback_count_since(ip_hash: str, window_seconds: int) -> int:
+    """sends from one ip hash inside the last window — the rate
+    limit's count. window math is done in sql so a restart does not
+    reset the limit."""
+    if not ip_hash:
+        return 0
+    with _connect() as conn:
+        return conn.execute(
+            "SELECT COUNT(*) FROM feedback WHERE ip_hash=?"
+            " AND created_at >= datetime('now', ?)",
+            (ip_hash, f"-{int(window_seconds)} seconds")).fetchone()[0]
+
+
+def feedback_total() -> int:
+    with _connect() as conn:
+        return conn.execute("SELECT COUNT(*) FROM feedback").fetchone()[0]

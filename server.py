@@ -570,6 +570,7 @@ def health():
         # 2026: oz pointed out the health endpoint was lying).
         "auth_required_for_writes": bool(os.environ.get("GIGGLE_API_TOKEN")),
         "public_posts": ["POST /render (ephemeral only)", "POST /dsl/validate",
+                         "POST /feedback",
                          "POST /builder/sessions", "POST /builder/sessions/{id}/turn",
                          "POST /builder/sessions/{id}/reset", "POST /builder/sessions/{id}/close"],
         "storage": "sqlite",
@@ -603,6 +604,8 @@ def root():
             "POST /palettes/{name}/share (json: user_id, guild_id)",
             "GET /effects",
             "POST /dsl/validate (json: dsl, seed?, user_id?, guild_id?) — compile + 128px dry-run, no image in/out; returns valid, layers, errors (dsl:line:col), warnings, normalized",
+            "POST /feedback (json: message, name?, contact?) — public, no token; 5 per ip per 10 min; returns ok, id, created_at",
+            "GET /feedback?limit=&offset= — oz only, needs a signed-in session; newest first",
             "GET /dsl/cheat-sheet — the full dsl cheat sheet as markdown (what the discord bot sends for /dsl)",
             "POST /render (multipart: image | image_id, preset | dsl | dsl_file, seed, id, slug, save, user_id, guild_id) — ephemeral by default; stores only if id / slug / save=true is given",
             "POST /library (multipart: image, user_id, guild_id?, id?, scope=user|server) — store an image directly, no render; scope=server uploads straight into the guild's library, no personal entry",
@@ -988,6 +991,67 @@ def validate_dsl_endpoint(body: ValidateDslRequest):
     return {"valid": True, "layers": layers, "errors": [],
             "warnings": getattr(pipeline, "warnings", []) or [],
             "normalized": serialize_document(model_layers, model_defs)}
+
+
+class FeedbackRequest(BaseModel):
+    message: str
+    name: str | None = None
+    contact: str | None = None
+
+
+def _feedback_ip_hash(request: Request) -> str | None:
+    """sha256 of the sender's ip, for the rate limit only — the raw
+    ip is never stored. honours X-Forwarded-For's first hop (caddy
+    sets it); without it, the direct peer."""
+    forwarded = request.headers.get("x-forwarded-for", "")
+    ip = forwarded.split(",")[0].strip() if forwarded else None
+    if not ip and request.client:
+        ip = request.client.host
+    if not ip:
+        return None
+    return hashlib.sha256(ip.encode("utf-8")).hexdigest()
+
+
+@app.post("/feedback")
+def feedback_submit(body: FeedbackRequest, request: Request):
+    """feedback from the web ui — what people think of the tool,
+    sent from directly inside gigglebitch. public, no token: the
+    browser holds no secret, exactly like an ephemeral render.
+    message is required (1..5000 chars); name and contact are
+    optional. capped at 5 sends per ip per 10 minutes (429 past
+    that) so it can't be spammed into the ground. stored in sqlite
+    (feedback table); oz reads it via GET /feedback or the sqlite
+    query in the readme."""
+    try:
+        ip_hash = _feedback_ip_hash(request)
+        if ip_hash and _store.feedback_count_since(
+                ip_hash, _store.FEEDBACK_RATE_WINDOW_SECONDS) >= _store.FEEDBACK_RATE_LIMIT:
+            raise HTTPException(
+                status_code=429,
+                detail="slow down — too much feedback too fast, try again in a few minutes")
+        row = _store.feedback_save(
+            body.message, name=body.name, contact=body.contact,
+            ip_hash=ip_hash,
+            user_agent=(request.headers.get("user-agent") or "")[:500] or None)
+    except StoreError as e:
+        raise HTTPException(status_code=e.status, detail=str(e)) from e
+    return {"ok": True, "id": row["id"], "created_at": row["created_at"]}
+
+
+@app.get("/feedback")
+def feedback_list(request: Request, limit: int = 50, offset: int = 0):
+    """read side, for oz only: needs a signed-in session — the same
+    session auth the account routes use. sign in on the site, then
+    call with `Authorization: Bearer <session token>` (the token
+    lives in the browser's localStorage under
+    gigglebitch.auth.session). newest first. the raw sqlite query
+    on the box reads the same rows without any token:
+    sqlite3 /home/ubuntu/gigglebitch-data/giggle.db
+    "SELECT id, created_at, name, contact, message FROM feedback
+    ORDER BY created_at DESC, id DESC LIMIT 50;\""""
+    _require_session(request)
+    return {"feedback": _store.feedback_recent(limit=limit, offset=offset),
+            "total": _store.feedback_total()}
 
 
 @app.get("/dsl/cheat-sheet")
