@@ -560,10 +560,16 @@ most 5 models per turn, one repair attempt per model on
 invalid dsl. leading `~` on harness model ids is stripped.
 `harness_chat` runs at temperature 0.3, max_tokens 600.
 
-verified dec 5, 2026: `recursive/flint-latest:free` and
-`baidu/ernie-5.5-flash-preview:free` return valid dsl;
-`liquid/lfm-3-1.7b:free` returns invented syntax and is
-unusable.
+no model names are hardcoded anywhere in selection: cost
+orders the candidates from the negotiated list, and capability
+is the floor, enforced empirically — a candidate only wins by
+returning dsl the real validator accepts (one repair attempt
+allowed), otherwise the turn falls through to the next
+cheapest. observed dec 5, 2026: some `$0` models return valid
+dsl and some return invented syntax and are unusable, which is
+why the fallback order and the validator gate matter. which
+models clear the floor is whatever negotiation + validation
+finds on the day, never a list written down here.
 
 ownership: turn/save/reset/close enforce the session owner
 (403 otherwise). the browser mints a stable numeric id

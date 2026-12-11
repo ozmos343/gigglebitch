@@ -98,12 +98,12 @@ the model the provider **actually served** never reaches the ledger:
   cerebras, cohere, nvidia, cloudflare, and any other `openai`-protocol entry,
   which is where the observed substitution happened).
 
-consequence: the Dec 4 substitution (requested `liquid/lfm-3-1.7b:free`,
-served as `openai/gpt-oss-20b`) is invisible in the ledger. the row says
-`liquid/lfm-3-1.7b:free`, 0 cost, and nothing anywhere records that a
+consequence: the Dec 4 substitution (requested `example/requested-free-model`,
+served as `example/served-model`) is invisible in the ledger. the row says
+`example/requested-free-model`, 0 cost, and nothing anywhere records that a
 different model did the work. any per-model accounting built on the `model`
-column alone would attribute gpt-oss-20b's tokens and cost to liquid. the
-design in §5 exists specifically to close this hole.
+column alone would attribute the served model's tokens and cost to the
+requested model. the design in §5 exists specifically to close this hole.
 
 ### 0.4 cost today comes from a hardcoded table, not from advertised pricing
 
@@ -157,9 +157,9 @@ problem, out of scope here. nothing in this design touches readiness.
 each entry:
 
 ```json
-"liquid/lfm-3-1.7b:free -> openai/gpt-oss-20b": {
-  "requested_model": "liquid/lfm-3-1.7b:free",
-  "served_model": "openai/gpt-oss-20b",
+"example/requested-free-model -> example/served-model": {
+  "requested_model": "example/requested-free-model",
+  "served_model": "example/served-model",
   "provider": "openrouter",
   "total_calls": 1,
   "successful_calls": 1,
@@ -250,12 +250,12 @@ breakdown (by *served* model — what actually ran for that caller):
     }
   },
   "by_model": {
-    "liquid/lfm-3-1.7b:free": {
+    "example/requested-free-model": {
       "total_calls": 5,
       "total_tokens": 5000,
       "estimated_cost_usd": 0.0
     },
-    "openai/gpt-oss-20b": {
+    "example/served-model": {
       "total_calls": 1,
       "total_tokens": 720,
       "estimated_cost_usd": 0.0006107
@@ -534,9 +534,9 @@ byte-for-byte the current shape (`period`, `totals`, `by_provider`,
               "cost_today_usd": 0.02057 },
   "by_provider": { "...": "unchanged" },
   "by_model": {
-    "liquid/lfm-3-1.7b:free -> openai/gpt-oss-20b": {
-      "requested_model": "liquid/lfm-3-1.7b:free",
-      "served_model": "openai/gpt-oss-20b",
+    "example/requested-free-model -> example/served-model": {
+      "requested_model": "example/requested-free-model",
+      "served_model": "example/served-model",
       "provider": "openrouter",
       "total_calls": 1, "successful_calls": 1, "rate_limit_429_calls": 0,
       "errors": 0, "prompt_tokens": 5591, "completion_tokens": 129,
@@ -544,8 +544,8 @@ byte-for-byte the current shape (`period`, `totals`, `by_provider`,
       "pricing_source": "advertised", "substitutions": 1,
       "last_used": "2026-12-05T02:55:48+00:00"
     },
-    "liquid/lfm-3-1.7b:free -> unknown": {
-      "requested_model": "liquid/lfm-3-1.7b:free",
+    "example/requested-free-model -> unknown": {
+      "requested_model": "example/requested-free-model",
       "served_model": "unknown",
       "provider": "openrouter",
       "total_calls": 23, "successful_calls": 20, "rate_limit_429_calls": 2,
@@ -565,9 +565,9 @@ byte-for-byte the current shape (`period`, `totals`, `by_provider`,
         "total_calls": 6, "successful_calls": 6,
         "total_tokens": 5720, "estimated_cost_usd": 0.0006107 } },
       "by_model": {
-        "openai/gpt-oss-20b": { "total_calls": 1, "total_tokens": 720,
+        "example/served-model": { "total_calls": 1, "total_tokens": 720,
                                 "estimated_cost_usd": 0.0006107 },
-        "liquid/lfm-3-1.7b:free": { "total_calls": 5, "total_tokens": 5000,
+        "example/requested-free-model": { "total_calls": 5, "total_tokens": 5000,
                                     "estimated_cost_usd": 0.0 }
       }
     },
@@ -637,13 +637,13 @@ quotas ever follow, they are a separate design (§10).
 
 ## 9. what to test
 
-- **substitution case:** request `liquid/lfm-3-1.7b:free` on openrouter in
-  a setup that serves `openai/gpt-oss-20b` (or simulate it with a canned
+- **substitution case:** request `example/requested-free-model` on openrouter in
+  a setup that serves `example/served-model` (or simulate it with a canned
   adapter response echoing a different id). assert: one row with
-  `requested_model = liquid/...`, `served_model = gpt-oss-20b`; `by_model`
+  `requested_model = example/requested-free-model`, `served_model = example/served-model`; `by_model`
   shows the pair with `substitutions: 1`; the row's cost is priced off
-  gpt-oss-20b's advertised pricing, not $0; the chat response's `model`
-  field says `openai/gpt-oss-20b`.
+  the served model's advertised pricing, not $0; the chat response's `model`
+  field says `example/served-model`.
 - **multi-caller case:** two calls with different `x-harness-user` values
   (and one with no identity at all). assert: `by_caller` has two named
   entries plus `"anonymous"` with exactly the unattributed call; totals

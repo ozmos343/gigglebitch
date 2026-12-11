@@ -8,21 +8,26 @@ at HARNESS_URL, default http://127.0.0.1:18085), validates the
 returned dsl against the real engine, and renders a 1200px preview.
 
 model selection (oz's rule, dec 1 2026): never hardcode a model
-name. negotiate GET /v1/models and pick the lowest cost available.
-$0 in + $0 out models come first, in harness order; if every $0
-model fails (they are all openrouter models, and openrouter goes
-into cooldown — seen live 2026-12-05, every $0 model 502ing while
-gemini/groq were back in rotation), fall through to the cheapest
+name. negotiate GET /v1/models and pick the lowest advertised
+cost available. $0 in + $0 out models come first, in harness
+order; if every $0 model fails (a whole $0 tier can share one
+provider, and a provider in cooldown takes the tier with it —
+seen live 2026-12-05, every $0 model 502ing while other
+providers were back in rotation), fall through to the cheapest
 paid models by input+output cost, at most 2 attempts. a paid
 fallback turn costs a fraction of a cent (~1000 tokens at
-~$0.03/$0.03 per 1m ≈ $0.00006). first valid dsl wins; a model
-that 502s, times out, or returns unfixable dsl falls through to
-the next candidate. a leading "~" on a harness model id is
-stripped before calling.
-verified dec 5 2026: recursive/flint-latest:free and
-baidu/ernie-5.5-flash-preview:free both return valid dsl;
-liquid/lfm-3-1.7b:free returns invented syntax and is unusable,
-so the fallback order matters and is not cosmetic.
+~$0.03/$0.03 per 1m ≈ $0.00006). cost orders the candidates;
+capability is the floor, and it is enforced empirically, not by
+name: first valid dsl wins, and a model that 502s, times out, or
+returns dsl the real validator rejects (after one repair
+attempt) falls through to the next candidate. a leading "~" on
+a harness model id is stripped before calling.
+capability observation (dec 5 2026, no names kept on purpose —
+the roster churns): some $0 models return valid dsl and some
+return invented syntax and are unusable, so the fallback order
+and the validator gate matter and are not cosmetic. which
+models clear the floor is whatever negotiation + validation
+finds on the day, never a list written down here.
 
 the model's knowledge is primitives.json — what each primitive
 is, what it does, and the options you can pass it. no training,
